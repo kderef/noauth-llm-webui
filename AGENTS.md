@@ -9,6 +9,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 ## Current state
 
 - **M1 complete** (this commit, branch `main`): `/api/models` passthrough + `/api/chat` SSE proxy with delta normalization (`content`/`reasoning`) + functional chat UI (model dropdown, thinking-effort menu, streaming render). `go build`/`go vet`/`go test` pass; gofmt clean. Live smoke test against real Radiance passed.
+- **Post-M1 hotfix** (commit `34308ac`): static asset path bug — mux serves the embedded `static/` dir at `/`, so `/app.js` not `/static/app.js`; browser got a 404 and all UI wiring (model dropdown, Enter-to-send) was dead. Also repaired a malformed `<option value="""low"`. Verify served paths against the mux before assuming JS is broken.
 - **Radiance preflight resolved** (see below) — endpoint reachable unsandboxed, native `reasoning_effort`, separate `reasoning_content` streaming field, all models vision-capable.
 - **Next: M2** — vendored libs (marked/DOMPurify/highlight.js), markdown/code/think-block rendering, file uploads. Then M3 persistence, M4 polish (PLAN.md).
 - README goals include a user-added fifth checkbox: **mobile browser support** — responsive layout + iOS Safari quirks (`100dvh`, ≥16px inputs to avoid focus-zoom, safe-area insets). Handled in PLAN.md frontend design; layout in M2, verified in M4.
