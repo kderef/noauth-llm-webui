@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -128,12 +129,87 @@ func TestIndexServed(t *testing.T) {
 	newMux().ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+		t.Fatalf("status = %d, want %d", w.Code, w.Code)
 	}
 	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Errorf("content-type = %q, want text/html", ct)
 	}
 	if body := w.Body.String(); !strings.Contains(body, "Simple LLM Interface") {
 		t.Error("index.html not served from embedded FS")
+	}
+}
+
+func TestUploadAcceptsBase64(t *testing.T) {
+	content := "hello world"
+	b64 := base64.StdEncoding.EncodeToString([]byte(content))
+	body := fmt.Sprintf(`{"name":"test.txt","mime":"text/plain","data":%q}`, b64)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/upload", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	handleUpload(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", w.Code, w.Body.String())
+	}
+
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	id, _ := resp["id"].(string)
+	if id == "" {
+		t.Fatal("missing id in upload response")
+	}
+
+	name, _ := resp["name"].(string)
+	if name != "test.txt" {
+		t.Errorf("name = %q, want test.txt", name)
+	}
+
+	isText, _ := resp["is_text"].(bool)
+	if !isText {
+		t.Error("is_text should be true for text/plain")
+	}
+
+	// Verify upload is consumable by chat handler.
+	uploadID := id
+	chatBody := fmt.Sprintf(`{"model":"m1","messages":[{"role":"user","content":"describe"}],"attachment_ids":[%q]}`, uploadID)
+	fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		json.NewDecoder(r.Body).Decode(&payload)
+		msgs := payload["messages"].([]interface{})
+		userMsg := msgs[len(msgs)-1].(map[string]interface{})
+		parts := userMsg["content"].([]interface{})
+
+		if len(parts) < 2 {
+			t.Errorf("expected 2 parts (text + attachment), got %d", len(parts))
+		}
+	}))
+	defer fakeUpstream.Close()
+
+	chatReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(chatBody))
+	chatW := httptest.NewRecorder()
+	handleChat(chatW, chatReq, fakeUpstream.URL+"/v1", "test")
+
+	if chatW.Code != http.StatusOK {
+		t.Fatalf("chat after upload failed: status = %d (body %q)", chatW.Code, chatW.Body.String())
+	}
+}
+
+func TestUploadRejectsBadInput(t *testing.T) {
+	cases := []struct{ name, body string }{
+		{"invalid json", `{"name":`},
+		{"missing data", `{"name":"x","mime":"text/plain"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/upload", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			handleUpload(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", w.Code)
+			}
+		})
 	}
 }

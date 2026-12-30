@@ -27,6 +27,7 @@ func newMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
 	mux.HandleFunc("GET /api/models", handleModels)
+	mux.HandleFunc("POST /api/upload", handleUpload)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		handleChat(w, r, envOr("RADIANCE_BASE_URL", "http://localhost:8000/v1"), os.Getenv("RADIANCE_API_KEY"))
 	})

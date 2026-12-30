@@ -11,7 +11,8 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **M1 complete** (this commit, branch `main`): `/api/models` passthrough + `/api/chat` SSE proxy with delta normalization (`content`/`reasoning`) + functional chat UI (model dropdown, thinking-effort menu, streaming render). `go build`/`go vet`/`go test` pass; gofmt clean. Live smoke test against real Radiance passed.
 - **Post-M1 hotfix** (commit `34308ac`): static asset path bug — mux serves the embedded `static/` dir at `/`, so `/app.js` not `/static/app.js`; browser got a 404 and all UI wiring (model dropdown, Enter-to-send) was dead. Also repaired a malformed `<option value="""low"`. Verify served paths against the mux before assuming JS is broken.
 - **Radiance preflight resolved** (see below) — endpoint reachable unsandboxed, native `reasoning_effort`, separate `reasoning_content` streaming field, all models vision-capable.
-- **Next: M2** — vendored libs (marked/DOMPurify/highlight.js), markdown/code/think-block rendering, file uploads. Then M3 persistence, M4 polish (PLAN.md).
+- **M2 complete** — vendored marked 15.0.7 / DOMPurify 3.2.6 / highlight.js 11.11.1 (+atom-one-dark css) in `static/vendor/`; markdown+code rendering with copy buttons; collapsible reasoning `<details>`; rAF-throttled streaming re-render; `/api/upload` (base64 JSON, 2 MB cap, in-memory store consumed on chat send); attachments folded into last user message as multimodal parts (`image_url` data URIs for images, fenced text blocks otherwise). Mobile layout pass done (`100dvh`, safe-area insets, ≥16px input font).
+- **Next: M3** — persistence (client id, conversation storage, sidebar). Then M4 polish (PLAN.md).
 - README goals include a user-added fifth checkbox: **mobile browser support** — responsive layout + iOS Safari quirks (`100dvh`, ≥16px inputs to avoid focus-zoom, safe-area insets). Handled in PLAN.md frontend design; layout in M2, verified in M4.
 
 ## Stack (decided — don't relitigate)
@@ -23,7 +24,9 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 - `main.go` — `newMux()` builds all routes; `main()` just listens. Extend `newMux()` for new endpoints.
 - `chat.go` — `/api/models` passthrough + `/api/chat` SSE proxy (delta normalization, effort whitelist).
-- `static/index.html` + `static/app.js` — chat UI (embedded via go:embed); plain-text render until M2 markdown.
+- `static/index.html` + `static/app.js` — chat UI (embedded via go:embed): markdown/code/reasoning rendering, attachment chips + upload.
+- `upload.go` — `/api/upload`: base64 JSON decode, 2 MB cap, in-memory map (`uploads`) consumed by `takeUpload()` when a chat request references an id. No disk persistence yet (attachments are single-message ephemeral).
+- `static/vendor/` — marked, DOMPurify, highlight.js + theme css; served at `/vendor/*` via the same embedded FS.
 - `main_test.go` — handler tests via `httptest.NewRecorder` + `httptest.Server` fake upstream (no sockets to real hosts — required, see sandbox quirks).
 - Planned but not implemented: `/api/conversations*`, `/api/upload`; persistence under `data/<client-id>/`; identity via `X-Client-ID` header. Full spec in PLAN.md.
 
@@ -34,6 +37,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Reasoning delivery:** separate per-chunk fields — `delta.reasoning_content` (mapped) and a duplicate `delta.reasoning` (ignored). No inline `<think>` tags; no `chat_template_kwargs` needed.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side; omitted when empty/invalid to avoid 400s. Verified accepted (`low` → 0 reasoning tokens on trivial prompt).
 - Reachable from this host only when **unsandboxed** (sandbox proxy returns 511, mDNS unresolved). Live probes: `unsandboxed: true`. Fallback to `RADIANCE_BASE_URL=http://<ip>:8000/v1` if client devices can't resolve `.local`.
+- **Vision verified end-to-end (M2):** multimodal `content[]` with `image_url` data URIs works on `qwen4-radiance` — model correctly identified a solid red PNG. Upstream rejects undecodable image bytes with 400 `"the media could not be used: decoding failed"`; server currently passes image bytes through unvalidated, relying on the upstream error.
 
 ## Sandbox quirks (already hit — don't rediscover)
 
@@ -42,6 +46,8 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **`pkill -f <pattern>` kills the invoking shell too** (its argv contains the pattern) — observed exit 143. For bounded smoke tests use `(timeout N cmd &)` instead of background+pkill.
 - **Git metadata writes require `unsandboxed: true`** (init/add/commit). Git identity is configured globally, so plain `git commit` works.
 - Don't leave servers running from the terminal tool; keep smoke tests bounded with `timeout`.
+- Terminal commands in this environment reject shell substitutions (`$(...)`, `$VAR`) entirely — resolve values first or hardcode them.
+- If port 6969 is occupied by a stale `go run .` from an earlier milestone, don't kill the user's process — smoke test on a spare port (e.g. `PORT=6970`). Check `ss -tlnp | grep :6969` first.
 
 ## Conventions
 

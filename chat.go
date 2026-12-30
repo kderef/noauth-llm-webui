@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -64,11 +65,12 @@ type chatRequest struct {
 	Model           string    `json:"model"`
 	Messages        []message `json:"messages"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
+	AttachmentIDs   []string  `json:"attachment_ids,omitempty"`
 }
 
 type message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string      `json:"role"`
+	Content interface{} `json:"content"` // string, or []map for multimodal parts
 }
 
 type upstreamChunk struct {
@@ -94,6 +96,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) 
 
 	if req.Model == "" || len(req.Messages) == 0 {
 		http.Error(w, `{"error":"model and messages required"}`, http.StatusBadRequest)
+		return
+	}
+
+	if err := attachUploads(&req); err != nil {
+		http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
 		return
 	}
 
@@ -192,4 +199,53 @@ func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) 
 	if err := scanner.Err(); err != nil {
 		log.Printf("/api/chat: scanner error: %v", err)
 	}
+}
+
+// Attachments are folded into the last user message:
+//   - images become OpenAI-style image_url data-URI parts (all upstream models report vision)
+//   - text files inline as a fenced block in a text part
+//
+// Non-image non-text attachments are dropped (extraction deferred to v2).
+func attachUploads(req *chatRequest) error {
+	if len(req.AttachmentIDs) == 0 {
+		return nil
+	}
+
+	parts := make([]interface{}, 0, len(req.AttachmentIDs)+1)
+	for i, id := range req.AttachmentIDs {
+		u, ok := takeUpload(id)
+		if !ok {
+			return fmt.Errorf("attachment %d not found or expired", i+1)
+		}
+
+		switch {
+		case strings.HasPrefix(u.Mime, "image/"):
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]string{"url": fmt.Sprintf("data:%s;base64,%s", u.Mime, base64.StdEncoding.EncodeToString(u.Data))},
+			})
+		case u.IsText:
+			parts = append(parts, map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("\n\nAttachment: %s\n```\n%s\n```", u.Name, string(u.Data)),
+			})
+		default:
+			log.Printf("/api/chat: dropping unsupported attachment %q (%s)", u.Name, u.Mime)
+		}
+	}
+
+	if len(parts) == 0 {
+		return nil
+	}
+
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role != "user" {
+			continue
+		}
+		parts = append([]interface{}{map[string]any{"type": "text", "text": req.Messages[i].Content}}, parts...)
+		req.Messages[i].Content = parts
+		break
+	}
+
+	return nil
 }
