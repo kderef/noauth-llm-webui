@@ -1,5 +1,7 @@
 # Simple LLM Interface — Plan
 
+> **Status: M0 complete** (commit `f4ad997`). Current state, environment quirks, and next steps: see `AGENTS.md`.
+
 Goal: ChatGPT-style web UI on `0.0.0.0:6969`, no auth, proxying an OpenAI-compatible
 endpoint (`http://localhost:8000/v1`), with markdown/code/think-block
 rendering, model + thinking selection, file uploads, and per-client conversation storage.
