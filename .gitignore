@@ -1,0 +1,5 @@
+# build artifacts
+/simple-llm-interface
+
+# runtime data (per-client conversations/uploads)
+/data/
