@@ -10,6 +10,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 - **M0 complete** — commit `f4ad997` (branch `main`): Go server scaffold with `/healthz`, embedded static placeholder page, `HOST`/`PORT` env config. `go build`/`go vet`/`go test` pass; gofmt clean.
 - **Next: M1** — preflight-probe Radiance (see below), models dropdown, streaming chat proxy with SSE normalization. Then M2 rendering/uploads, M3 persistence, M4 polish (PLAN.md).
+- README goals include a user-added fifth checkbox: **mobile browser support** — responsive layout + iOS Safari quirks (`100dvh`, ≥16px inputs to avoid focus-zoom, safe-area insets). Handled in PLAN.md frontend design; layout in M2, verified in M4.
 
 ## Stack (decided — don't relitigate)
 

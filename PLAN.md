@@ -100,6 +100,7 @@ unsupported params are omitted to avoid 400s.
 - **Rendering**: marked + highlight.js (lang label, copy button) + DOMPurify; reasoning in
   collapsible details; streaming markdown re-rendered per delta (throttled via rAF).
 - **Sidebar**: conversation list, new chat, delete; auto-title from first message.
+- **Mobile** (README goal): responsive layout — sidebar becomes a drawer below ~768px; `100dvh` instead of `100vh` (iOS Safari); composer font-size ≥ 16px (prevents iOS focus-zoom); `env(safe-area-inset-*)` padding for notched phones; touch-friendly targets.
 
 ## Milestones
 
@@ -113,6 +114,7 @@ unsupported params are omitted to avoid 400s.
   *Checkbox: inline markdown, code block, think block support.*
 - **M3 — persistence**: client id, conversation storage, sidebar UX.
 - **M4 — polish**: error states, abort/regenerate, CSP headers, README run docs; tick README checkboxes.
+- Mobile-browser pass lands in M2 (layout/rendering) and is verified in M4.
 
 ## Open questions / risks
 
