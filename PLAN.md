@@ -1,6 +1,6 @@
 # Simple LLM Interface — Plan
 
-> **Status: M0 complete** (commit `f4ad997`). Current state, environment quirks, and next steps: see `AGENTS.md`.
+> **Status: M1 complete** (this commit). Current state, environment quirks, and next steps: see `AGENTS.md`.
 
 Goal: ChatGPT-style web UI on `0.0.0.0:6969`, no auth, proxying an OpenAI-compatible
 endpoint (`http://localhost:8000/v1`), with markdown/code/think-block
@@ -63,10 +63,11 @@ Frontend renders reasoning as a collapsible `<details>` ("Thinking…", live tok
 
 ### Thinking menu
 
-Exact upstream parameter unknown until M1 preflight probes the server. Candidates, in order:
-`chat_template_kwargs: {enable_thinking: bool}` (vLLM/SGLang/Qwen3), then `reasoning_effort`
-("low"|"medium"|"high"), then none (pure UI show/hide of think blocks). Probe decides;
-unsupported params are omitted to avoid 400s.
+**Resolved by M1 preflight:** Radiance (v2.13.0, llama.cpp-style) accepts native
+`reasoning_effort` with levels `["none","minimal","low","high","xhigh"]`. Reasoning streams as a
+separate `delta.reasoning_content` field (a duplicate `delta.reasoning` is also sent and ignored).
+No `<think>`-tag parsing or `chat_template_kwargs` needed. Server whitelists the effort values and
+omits the param when empty/invalid to avoid 400s.
 
 ### Persistence & identity
 
@@ -118,9 +119,11 @@ unsupported params are omitted to avoid 400s.
 
 ## Open questions / risks
 
-1. **Endpoint reachability unverified**: sandbox proxy returned HTTP 511 for
-   `localhost:8000`; mDNS also unresolved in sandbox. Verify unsandboxed in M1.
-   If `.local` doesn't resolve from this host or client devices, fall back to
-   `RADIANCE_BASE_URL=http://<ip>:8000/v1`.
-2. **Thinking-menu semantics** depend on what Radiance actually is (llama.cpp vs vLLM vs SGLang) — resolved by M1 probe.
-3. **Vision support** of available models decides whether image uploads do anything; text-inline fallback otherwise.
+1. ~~**Endpoint reachability unverified**~~ — **resolved (M1):** `http://localhost:8000/v1`
+   resolves and serves from this host when unsandboxed; sandbox proxy still can't reach mDNS/loopback,
+   so live probes need `unsandboxed: true`. `.local` fallback to `<ip>` remains available via
+   `RADIANCE_BASE_URL` if client devices can't resolve mDNS.
+2. ~~**Thinking-menu semantics**~~ — **resolved (M1):** native `reasoning_effort` + separate
+   `reasoning_content` streaming field (see Thinking menu above).
+3. **Vision support confirmed** (M1): all three models report `image: true`, so image uploads as
+   `image_url` data URIs will do real work; text-inline fallback still useful for non-images.

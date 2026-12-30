@@ -1,0 +1,195 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+)
+
+// defaultAPIKey is the key from README.md; overridable via RADIANCE_API_KEY.
+const defaultAPIKey = "REMOVED_API_KEY"
+
+var validEfforts = map[string]bool{
+	"none": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true,
+}
+
+// fetchModels queries the upstream /models endpoint and returns the raw JSON body.
+func fetchModels(ctx context.Context, baseURL, apiKey string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, body, nil
+}
+
+func handleModels(w http.ResponseWriter, r *http.Request) {
+	baseURL := envOr("RADIANCE_BASE_URL", "http://localhost:8000/v1")
+	apiKey := os.Getenv("RADIANCE_API_KEY")
+	if apiKey == "" {
+		apiKey = defaultAPIKey
+	}
+
+	status, body, err := fetchModels(r.Context(), baseURL, apiKey)
+	if err != nil {
+		log.Printf("/api/models: upstream error: %v", err)
+		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(body)
+}
+
+type chatRequest struct {
+	Model           string    `json:"model"`
+	Messages        []message `json:"messages"`
+	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
+}
+
+type message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type upstreamChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	} `json:"choices"`
+}
+
+func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) {
+	if apiKey == "" {
+		apiKey = defaultAPIKey
+	}
+
+	var req chatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+		return
+	}
+
+	if req.Model == "" || len(req.Messages) == 0 {
+		http.Error(w, `{"error":"model and messages required"}`, http.StatusBadRequest)
+		return
+	}
+
+	payload := map[string]interface{}{
+		"model":    req.Model,
+		"messages": req.Messages,
+		"stream":   true,
+	}
+	if req.ReasoningEffort != "" && validEfforts[req.ReasoningEffort] {
+		payload["reasoning_effort"] = req.ReasoningEffort
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
+		return
+	}
+
+	upstreamURL := baseURL + "/chat/completions"
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upstreamURL, bytes.NewReader(body))
+	if err != nil {
+		log.Printf("/api/chat: bad upstream request: %v", err)
+		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+	upReq.Header.Set("Authorization", "Bearer "+apiKey)
+	upReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		log.Printf("/api/chat: upstream error: %v", err)
+		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		log.Printf("/api/chat: upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		fmt.Fprintf(w, `{"error":"upstream error %d"}`, resp.StatusCode)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	flusher := w.(http.Flusher)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		data := strings.TrimPrefix(line, "data: ")
+		if data == "[DONE]" {
+			fmt.Fprintf(w, "event: done\ndata: {}\n\n")
+			flusher.Flush()
+			break
+		}
+
+		var chunk upstreamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			log.Printf("/api/chat: bad chunk json: %v", err)
+			continue
+		}
+
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+
+		delta := chunk.Choices[0].Delta
+		hasContent := delta.Content != "" || delta.ReasoningContent != ""
+
+		if hasContent {
+			eventData, _ := json.Marshal(map[string]string{
+				"content":   delta.Content,
+				"reasoning": delta.ReasoningContent,
+			})
+			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", eventData)
+			flusher.Flush()
+		}
+
+		if chunk.Choices[0].FinishReason != nil {
+			fmt.Fprintf(w, "event: done\ndata: {}\n\n")
+			flusher.Flush()
+			break
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		log.Printf("/api/chat: scanner error: %v", err)
+	}
+}

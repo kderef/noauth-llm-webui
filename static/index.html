@@ -5,16 +5,43 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Simple LLM Interface</title>
 <style>
-  body { font-family: system-ui, sans-serif; background: #111; color: #ddd; display: grid; place-items: center; min-height: 100vh; margin: 0; }
-  .card { max-width: 40rem; padding: 2rem; border: 1px solid #333; border-radius: 8px; }
-  code { background: #222; padding: 0.1rem 0.3rem; border-radius: 4px; }
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; background: #111; color: #ddd; margin: 0; height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 0.75rem 1rem; border-bottom: 1px solid #333; display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 1rem; margin: 0; margin-right: auto; }
+  select, button { background: #222; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 0.35rem 0.6rem; font-size: 0.9rem; }
+  main { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
+  .msg { max-width: 46rem; white-space: pre-wrap; word-wrap: break-word; padding: 0.6rem 0.9rem; border-radius: 10px; line-height: 1.45; }
+  .msg.user { align-self: flex-end; background: #2a3d55; }
+  .msg.assistant { align-self: flex-start; background: #222; }
+  .msg.error { align-self: center; color: #f88; background: none; font-size: 0.9rem; }
+  details.reasoning { max-width: 46rem; align-self: flex-start; color: #999; font-size: 0.85rem; margin-bottom: -0.25rem; }
+  details.reasoning summary { cursor: pointer; }
+  form { display: flex; gap: 0.5rem; padding: 0.75rem 1rem; border-top: 1px solid #333; }
+  textarea { flex: 1; background: #222; color: #ddd; border: 1px solid #444; border-radius: 8px; padding: 0.6rem; font: inherit; resize: none; min-height: 2.5rem; max-height: 10rem; }
 </style>
 </head>
 <body>
-<div class="card">
+<header>
   <h1>Simple LLM Interface</h1>
-  <p>M0 scaffold is running. The chat UI lands in M1&ndash;M2.</p>
-  <p>Health check: <code>GET /healthz</code></p>
-</div>
+  <label for="model">Model</label>
+  <select id="model"></select>
+  <label for="effort">Thinking</label>
+  <select id="effort">
+    <option value="">off</option>
+    <option value="minimal">minimal</option>
+    <option value="""low" selected>low</option>
+    <option value="medium">medium</option>
+    <option value="high">high</option>
+    <option value="xhigh">xhigh</option>
+  </select>
+</header>
+<main id="log"></main>
+<form id="composer">
+  <textarea id="input" placeholder="Message… (Enter to send, Shift+Enter for newline)" rows="1"></textarea>
+  <button type="submit" id="send">Send</button>
+  <button type="button" id="stop" hidden>Stop</button>
+</form>
+<script src="/static/app.js"></script>
 </body>
 </html>

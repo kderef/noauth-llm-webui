@@ -8,8 +8,9 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 ## Current state
 
-- **M0 complete** — commit `f4ad997` (branch `main`): Go server scaffold with `/healthz`, embedded static placeholder page, `HOST`/`PORT` env config. `go build`/`go vet`/`go test` pass; gofmt clean.
-- **Next: M1** — preflight-probe Radiance (see below), models dropdown, streaming chat proxy with SSE normalization. Then M2 rendering/uploads, M3 persistence, M4 polish (PLAN.md).
+- **M1 complete** (this commit, branch `main`): `/api/models` passthrough + `/api/chat` SSE proxy with delta normalization (`content`/`reasoning`) + functional chat UI (model dropdown, thinking-effort menu, streaming render). `go build`/`go vet`/`go test` pass; gofmt clean. Live smoke test against real Radiance passed.
+- **Radiance preflight resolved** (see below) — endpoint reachable unsandboxed, native `reasoning_effort`, separate `reasoning_content` streaming field, all models vision-capable.
+- **Next: M2** — vendored libs (marked/DOMPurify/highlight.js), markdown/code/think-block rendering, file uploads. Then M3 persistence, M4 polish (PLAN.md).
 - README goals include a user-added fifth checkbox: **mobile browser support** — responsive layout + iOS Safari quirks (`100dvh`, ≥16px inputs to avoid focus-zoom, safe-area insets). Handled in PLAN.md frontend design; layout in M2, verified in M4.
 
 ## Stack (decided — don't relitigate)
@@ -20,14 +21,18 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 ## Code layout
 
 - `main.go` — `newMux()` builds all routes; `main()` just listens. Extend `newMux()` for new endpoints.
-- `main_test.go` — handler tests via `httptest.NewRecorder` (no sockets — required, see sandbox quirks).
-- Planned but not implemented: `/api/models`, `/api/chat` (SSE), `/api/conversations*`, `/api/upload`; persistence under `data/<client-id>/`; identity via `X-Client-ID` header. Full spec in PLAN.md.
+- `chat.go` — `/api/models` passthrough + `/api/chat` SSE proxy (delta normalization, effort whitelist).
+- `static/index.html` + `static/app.js` — chat UI (embedded via go:embed); plain-text render until M2 markdown.
+- `main_test.go` — handler tests via `httptest.NewRecorder` + `httptest.Server` fake upstream (no sockets to real hosts — required, see sandbox quirks).
+- Planned but not implemented: `/api/conversations*`, `/api/upload`; persistence under `data/<client-id>/`; identity via `X-Client-ID` header. Full spec in PLAN.md.
 
-## Upstream endpoint — UNVERIFIED
+## Upstream endpoint — VERIFIED (M1)
 
-- `http://localhost:8000/v1`, OpenAI-compatible, Bearer key **in README.md** (keep server-side only; env override `RADIANCE_API_KEY`).
-- Sandbox probes failed: HTTP proxy returned 511; `.local` mDNS unresolvable in sandbox. **First M1 step:** unsandboxed curl of `/v1/models` + one tiny completion to determine: available models (any vision?), reasoning delivery (`reasoning_content` field vs inline `<think>` tags), and accepted thinking params (`chat_template_kwargs.enable_thinking` → `reasoning_effort` → none).
-- If `.local` doesn't resolve from client devices, fall back to `RADIANCE_BASE_URL=http://<ip>:8000/v1`.
+- `http://localhost:8000/v1`, OpenAI-compatible, Bearer key **in README.md** (server-side only; env override `RADIANCE_API_KEY`). Radiance v2.13.0 (llama.cpp-style).
+- **Models:** `muse15` (cold), `qwen4-radiance` (resident, 65k ctx), `qwen4-iq3r-df2` (cold). All report `image: true` (vision) and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
+- **Reasoning delivery:** separate per-chunk fields — `delta.reasoning_content` (mapped) and a duplicate `delta.reasoning` (ignored). No inline `<think>` tags; no `chat_template_kwargs` needed.
+- **Thinking param:** native `reasoning_effort` string, whitelisted server-side; omitted when empty/invalid to avoid 400s. Verified accepted (`low` → 0 reasoning tokens on trivial prompt).
+- Reachable from this host only when **unsandboxed** (sandbox proxy returns 511, mDNS unresolved). Live probes: `unsandboxed: true`. Fallback to `RADIANCE_BASE_URL=http://<ip>:8000/v1` if client devices can't resolve `.local`.
 
 ## Sandbox quirks (already hit — don't rediscover)
 
@@ -42,6 +47,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - gofmt clean; stdlib only; opening braces on same line (Go default style anyway).
 - Before committing: `GOCACHE=/tmp/go-cache go build ./... && GOCACHE=/tmp/go-cache go vet ./... && GOCACHE=/tmp/go-cache go test ./...` and `gofmt -l .` (must be empty).
 - Commit after each completed milestone; never include unrelated changes. Tick the matching `README.md` checkbox when a goal lands.
+- After ticking off a milestone, always write down what you learned in this file (upstream behavior, environment facts, quirks hit) before or as part of the milestone commit — don't rely on memory or conversation history.
 - Security posture: no auth by design (LAN, per spec); API key never reaches the browser; all rendered markdown through DOMPurify (M2); strict CSP in M4.
 
 ## Run / deploy

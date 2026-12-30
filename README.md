@@ -9,7 +9,8 @@
 - Store conversations for individual users by identifying their client in some way
 
 ### Project goals
-- [ ] Reachable within my network through port 6969
+- [x] Reachable within my network through port 6969
 - [ ] Web interface with a chat bar, model selection, thinking menu, and file uploading
-- [ ] Query the Radiance OpenAI API endpoint at http://localhost:8000/v1
+- [x] Query the Radiance OpenAI API endpoint at http://localhost:8000/v1
 - [ ] Inline markdown, code block, and think block support
+- [ ] Mobile browser support

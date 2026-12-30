@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -17,6 +20,105 @@ func TestHealthz(t *testing.T) {
 	}
 	if body := w.Body.String(); !strings.Contains(body, `"status":"ok"`) {
 		t.Errorf("body = %q, want it to contain %q", body, `"status":"ok"`)
+	}
+}
+
+func TestModelsPassthrough(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("path = %q, want /v1/models", r.URL.Path)
+		}
+		if auth := r.Header.Get("Authorization"); auth != "Bearer test-key" {
+			t.Errorf("authorization = %q, want Bearer test-key", auth)
+		}
+		fmt.Fprint(w, `{"data":[{"id":"m1"}]}`)
+	}))
+	defer srv.Close()
+
+	os.Setenv("RADIANCE_BASE_URL", srv.URL+"/v1")
+	os.Setenv("RADIANCE_API_KEY", "test-key")
+	defer os.Unsetenv("RADIANCE_BASE_URL")
+	defer os.Unsetenv("RADIANCE_API_KEY")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/models", nil)
+	w := httptest.NewRecorder()
+	handleModels(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", w.Code, w.Body.String())
+	}
+	if body := w.Body.String(); !strings.Contains(body, `"id":"m1"`) {
+		t.Errorf("body = %q, want upstream passthrough", body)
+	}
+}
+
+func TestChatStreamsNormalizedEvents(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("path = %q, want /v1/chat/completions", r.URL.Path)
+		}
+
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode upstream payload: %v", err)
+		}
+		if stream, _ := payload["stream"].(bool); !stream {
+			t.Error("upstream request missing stream:true")
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		// The reasoning chunk also carries the duplicate "reasoning" field that
+		// upstream sends alongside reasoning_content; only reasoning_content is mapped.
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"role":"assistant","content":""}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"reasoning_content":"think ","reasoning":"IGNORED"}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"hi there"}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	body := `{"model":"m1","messages":[{"role":"user","content":"hello"}],"reasoning_effort":"low"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	handleChat(w, req, srv.URL+"/v1", "test-key")
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("content-type = %q, want text/event-stream", ct)
+	}
+
+	out := w.Body.String()
+	if !strings.Contains(out, `"content":"hi there"`) {
+		t.Errorf("missing content delta in:\n%s", out)
+	}
+	if !strings.Contains(out, `"reasoning":"think`) {
+		t.Errorf("missing reasoning delta in:\n%s", out)
+	}
+	if strings.Contains(out, "IGNORED") {
+		t.Error("duplicate reasoning field leaked into events")
+	}
+	if n := strings.Count(out, "event: done"); n != 1 {
+		t.Errorf("done events = %d, want exactly 1 (finish_reason + [DONE] deduped) in:\n%s", n, out)
+	}
+}
+
+func TestChatRejectsBadInput(t *testing.T) {
+	cases := []struct{ name, body string }{
+		{"invalid json", `{"model":`},
+		{"missing model", `{"messages":[{"role":"user","content":"hi"}]}`},
+		{"missing messages", `{"model":"m1"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+			handleChat(w, req, "http://127.0.0.1:1/v1", "k")
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", w.Code)
+			}
+		})
 	}
 }
 
