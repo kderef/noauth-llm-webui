@@ -1,13 +1,14 @@
 // Command keepawake runs on the PC with the AI server and stops GNOME from
 // suspending it while the server is answering, and for a while after.
 //
-// It reads the server's request counters. Pages that are merely open ask for
-// the model list, which those counters leave out, so they don't count.
+// It reads the server's own status. Pages that are merely open ask for the
+// model list, which isn't counted there, so they don't keep the PC awake.
 package main
 
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +30,7 @@ var errKey = errors.New("the AI server refused the API key")
 
 // reading is what the server reports at one moment.
 type reading struct {
-	busy     bool               // a request is running or waiting
+	busy     bool               // a request is running, or waiting for its model
 	finished map[string]float64 // finished requests, by model and reason
 }
 
@@ -61,6 +62,26 @@ func parseMetrics(r io.Reader) (reading, error) {
 	return rd, sc.Err()
 }
 
+// parseFleet reads whether any model has requests. Unlike the metrics, this also
+// lists models that are still loading.
+func parseFleet(r io.Reader) (busy bool, err error) {
+	var fleet struct {
+		Models []struct {
+			InFlight int `json:"in_flight"`
+			Waiting  int `json:"waiting"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(r).Decode(&fleet); err != nil {
+		return false, err
+	}
+	for _, m := range fleet.Models {
+		if m.InFlight > 0 || m.Waiting > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // cutLast splits a metrics line at its last space: labels may contain spaces.
 func cutLast(line string) (series, value string, ok bool) {
 	i := strings.LastIndexByte(line, ' ')
@@ -77,11 +98,16 @@ type tracker struct {
 	lastUsed time.Time
 }
 
-// see takes in a reading. Any change in the finished requests counts, not only
-// a higher number: while a model loads the server lists none, and afterwards
-// it counts from zero again, so the same number can come back.
+// see takes in a reading. Counts are compared for any change, not only a higher
+// number: a model that is loaded again counts from zero, so the same number can
+// come back. A model that unloads takes its counts away, and one that is loaded
+// at startup has only zeros; neither means that someone used it.
 func (t *tracker) see(rd reading, now time.Time) {
-	if rd.busy || (t.last != nil && !maps.Equal(t.last, rd.finished)) {
+	answered := false
+	for _, n := range rd.finished {
+		answered = answered || n > 0
+	}
+	if rd.busy || t.last != nil && answered && !maps.Equal(t.last, rd.finished) {
 		t.lastUsed = now
 	}
 	t.last = rd.finished
@@ -91,26 +117,44 @@ func (t *tracker) awake(now time.Time) bool {
 	return !t.lastUsed.IsZero() && now.Sub(t.lastUsed) < t.hold
 }
 
-func fetch(ctx context.Context, url, key string) (reading, error) {
+// fetch asks the server at base for its state.
+func fetch(ctx context.Context, base, key string) (reading, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	var rd reading
+	err := get(ctx, base+"/metrics", key, func(body io.Reader) (err error) {
+		rd, err = parseMetrics(body)
+		return err
+	})
 	if err != nil {
 		return reading{}, err
+	}
+	err = get(ctx, base+"/admin/fleet", key, func(body io.Reader) error {
+		busy, err := parseFleet(body)
+		rd.busy = rd.busy || busy
+		return err
+	})
+	return rd, err
+}
+
+func get(ctx context.Context, url, key string, read func(io.Reader) error) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return reading{}, err
+		return err
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusOK:
-		return parseMetrics(res.Body)
+		return read(res.Body)
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return reading{}, errKey
+		return errKey
 	}
-	return reading{}, fmt.Errorf("the AI server answered %s", res.Status)
+	return fmt.Errorf("the AI server answered %s", res.Status)
 }
 
 // inhibitor holds GNOME's suspend block through a child process: the block
@@ -176,7 +220,7 @@ func main() {
 	if key == "" {
 		log.Fatal("API_KEY is not set")
 	}
-	url := envOr("KEEPAWAKE_METRICS_URL", "http://localhost:8000/metrics")
+	url := envOr("KEEPAWAKE_URL", "http://localhost:8000")
 	hold, err := time.ParseDuration(envOr("KEEPAWAKE_HOLD", "15m"))
 	if err != nil || hold <= pollEvery {
 		log.Fatalf("KEEPAWAKE_HOLD must be a time over %s, like 15m", pollEvery)

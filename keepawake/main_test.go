@@ -41,8 +41,9 @@ func TestTracker(t *testing.T) {
 		{"running", []string{running}, true},
 		{"waiting", []string{idle, waiting}, true},
 		{"finished between two readings", []string{idle, finished}, true},
-		{"loading a model", []string{idle, ""}, true},
-		{"same number after loading", []string{"", idle}, true},
+		{"a model unloads by itself", []string{idle, ""}, false},
+		{"same number after loading again", []string{idle, "", idle}, true},
+		{"loaded at startup, unused", []string{"", strings.Replace(idle, `"stop"} 1`, `"stop"} 0`, 1)}, false},
 		{"no model loaded", []string{"", ""}, false},
 	} {
 		start := time.Now()
@@ -79,16 +80,25 @@ func TestParseMetricsBadValue(t *testing.T) {
 }
 
 func TestFetch(t *testing.T) {
+	fleet := `{"models":[{"id":"a","in_flight":0,"waiting":0}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer right" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if r.URL.Path == "/admin/fleet" {
+			w.Write([]byte(fleet))
+			return
+		}
 		w.Write([]byte(idle))
 	}))
 	defer srv.Close()
-	if rd, err := fetch(context.Background(), srv.URL, "right"); err != nil || len(rd.finished) != 1 {
+	if rd, err := fetch(context.Background(), srv.URL, "right"); err != nil || len(rd.finished) != 1 || rd.busy {
 		t.Errorf("got %v, %v", rd, err)
+	}
+	fleet = `{"models":[{"id":"a","in_flight":0,"waiting":0},{"id":"b","state":"loading","waiting":1}]}`
+	if rd, err := fetch(context.Background(), srv.URL, "right"); err != nil || !rd.busy {
+		t.Errorf("waiting for a model to load: got %v, %v", rd, err)
 	}
 	if _, err := fetch(context.Background(), srv.URL, "wrong"); !errors.Is(err, errKey) {
 		t.Errorf("wrong key: %v", err)

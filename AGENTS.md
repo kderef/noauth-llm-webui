@@ -248,16 +248,16 @@ Facts:
 - Wake-on-LAN is set in NetworkManager (`802-3-ethernet.wake-on-lan magic`), so it survives restarts. The PC uses real suspend (`deep`), from which the network card wakes it.
 - After waking, the containers kept running and the first answer took 7.9 s, nearly all of it loading a cold model. The kernel's `amdgpu ... MODE1 reset` lines appeared on that successful wake too, so they alone don't mean a fault.
 - **With a model loaded, suspending can fail** (seen 2026-12-31, 4 of 5 tries), depending on the free RAM: graphics memory has to be copied to RAM, but Radiance locks 12.5 GB of the 32 GB. The log says `Buffer eviction failed` and `Failed to put system to sleep`, and the PC comes straight back, which looks like being woken up. The network drops for a few seconds, so a chat then gets "upstream unreachable". The one that worked, at 18:35, had a model loaded too.
-- Proposed fix, not applied: `defaults: {ttl: 10m, park: unload}` in Radiance's own config (`~/radiance-compose/tp1.radiance.yaml`, outside this repo), which unloads idle models. The next question then waits about 7 s. Suspending by hand within those 10 minutes would still fail.
+- So Radiance unloads idle models: `defaults: {ttl: 10m, park: unload}` in its own config (`~/radiance-compose/tp1.radiance.yaml`, outside this repo, since 2026-12-31). The next question then waits about 8 s. Suspending by hand within those 10 minutes can still fail.
 - **Not tested yet:** a sleep of hours.
 
 ### Keep-awake service
 
-- It reads Radiance's `/metrics` (needs the key) every 5 s: running and waiting requests, plus `request_success_total` for replies shorter than that. Requests for `/v1/models` don't change these, so open pages don't count.
-- **`/metrics` only lists the loaded model.** While a model loads it lists no requests at all, and afterwards the counters start from zero, so any change counts as use, not only a higher number.
+- Every 5 s it reads Radiance's `/admin/fleet` (requests running, or waiting for a model to load) and `/metrics` (`request_success_total`, for replies shorter than that). Both need the key. Requests for `/v1/models` aren't in there, so open pages don't count.
+- **`/metrics` only lists the loaded model.** The counts vanish when it unloads and start from zero later. So any change counts as use, not only a higher number, but vanishing doesn't: with `ttl` models unload by themselves.
 - The block is GNOME's own (`gnome-session-inhibit --inhibit suspend`), which gives way when the user suspends by hand. It needs a logged-in GNOME session: at the login screen after a restart nothing blocks suspend.
 - A refused key ends the service and systemd retries after a minute, because Radiance logs every refusal.
-- The key is copied to `~/.config/keepawake.env`: after changing it in `.env`, delete that file and run the installer again. `KEEPAWAKE_HOLD` and `KEEPAWAKE_METRICS_URL` can be set there too.
+- The key is copied to `~/.config/keepawake.env`: after changing it in `.env`, delete that file and run the installer again. `KEEPAWAKE_HOLD` and `KEEPAWAKE_URL` can be set there too.
 - Tested against Radiance with short holds: block appears after an answer, not after a model list, and goes away again. **Not tested:** a real 30 minutes without input, and that GNOME suspends once the block ends.
 
 ## Run / deploy
