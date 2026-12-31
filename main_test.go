@@ -105,6 +105,33 @@ func TestChatStreamsNormalizedEvents(t *testing.T) {
 	}
 }
 
+func TestChatStreamErrorOnTruncatedUpstream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"partial "}}]}`+"\n\n")
+		flusher.Flush()
+		if hijacker, ok := w.(http.Hijacker); ok {
+			conn, _, _ := hijacker.Hijack()
+			conn.Close() // kill the stream mid-response without [DONE]
+		}
+	}))
+	defer srv.Close()
+
+	body := `{"model":"m1","messages":[{"role":"user","content":"hello"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	handleChat(w, req, newStore(), srv.URL+"/v1", "test-key")
+
+	out := w.Body.String()
+	if !strings.Contains(out, `event: error`) {
+		t.Errorf("missing error event in:\n%s", out)
+	}
+	if strings.Contains(out, "event: done") {
+		t.Error("done must not be emitted after a stream failure")
+	}
+}
+
 func TestChatRejectsBadInput(t *testing.T) {
 	cases := []struct{ name, body string }{
 		{"invalid json", `{"model":`},

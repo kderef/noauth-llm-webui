@@ -94,7 +94,7 @@ function decorateCodeBlocks(container) {
 async function loadModels() {
   try {
     const res = await fetch("/api/models");
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(await apiError(res));
     const data = await res.json();
     modelSel.innerHTML = "";
     const saved = localStorage.getItem("model");
@@ -189,8 +189,7 @@ fileInput.addEventListener("change", async () => {
         body: JSON.stringify({ name: file.name, mime: file.type, data }),
       });
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `HTTP ${res.status}`);
+        throw new Error(await apiError(res));
       }
       const info = await res.json();
       pendingAttachments.set(info.id, { name: info.name, is_text: info.is_text });
@@ -258,6 +257,7 @@ async function sendMessage(e) {
   };
   let reasoningBlock = null;
   let rawText = ""; // full accumulated markdown for the assistant message
+  let streamError = null; // set when the server emits an in-stream error event
 
   controller = new AbortController();
   sendBtn.hidden = true;
@@ -300,8 +300,7 @@ async function sendMessage(e) {
     });
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `HTTP ${res.status}`);
+      throw new Error(await apiError(res));
     }
 
     const reader = res.body.getReader();
@@ -321,6 +320,10 @@ async function sendMessage(e) {
         const dataStr = line.slice(6);
         try {
           const delta = JSON.parse(dataStr);
+          if (delta.error) {
+            streamError = String(delta.error);
+            continue;
+          }
           if (delta.reasoning) {
             if (!reasoningBlock) {
               hideLoading();
@@ -347,10 +350,31 @@ async function sendMessage(e) {
 
     // Final render without further throttling.
     renderAssistant();
+
+    if (streamError) {
+      // Keep whatever streamed so far, but surface the failure on the bubble.
+      reasoningBlock = null; // detach before innerHTML rewrite clobbers it…
+      assistantDiv.innerHTML = renderMarkdown(rawText);
+      const errEl = document.createElement("div");
+      errEl.className = "stream-error";
+      errEl.textContent = `Stream error: ${streamError}`;
+      assistantDiv.append(errEl);
+      decorateCodeBlocks(assistantDiv);
+    }
   } catch (e) {
     if (e.name !== "AbortError") {
-      assistantDiv.remove();
-      appendMsg("error", `Error: ${e.message}`);
+      // If a partial reply already streamed, keep it and append the failure
+      // instead of silently discarding the user's context.
+      if (rawText) {
+        renderAssistant();
+        const errEl = document.createElement("div");
+        errEl.className = "stream-error";
+        errEl.textContent = `Error: ${e.message}`;
+        assistantDiv.append(errEl);
+      } else {
+        assistantDiv.remove();
+        appendMsg("error", `Error: ${e.message}`);
+      }
     } else if (!rawText) {
       assistantDiv.remove(); // aborted before any content — drop the empty bubble
     }
@@ -453,10 +477,18 @@ function setActiveConv() {
   }
 }
 
+// Extracts the server's {"error": ...} message from a failed response,
+// falling back to the bare status when the body isn't JSON.
+async function apiError(res) {
+  const err = await res.json().catch(() => null);
+  if (err && typeof err.error === "string") return err.error;
+  return `HTTP ${res.status}`;
+}
+
 async function refreshConversations() {
   try {
     const res = await fetch("/api/conversations", { headers: { "X-Client-ID": clientId } });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(await apiError(res));
     const data = await res.json();
     convList.innerHTML = "";
     for (const c of data.conversations || []) {
@@ -481,14 +513,14 @@ async function refreshConversations() {
     }
     setActiveConv();
   } catch (e) {
-    console.warn("conversation list:", e.message);
+    appendMsg("error", `Conversation list failed: ${e.message}`);
   }
 }
 
 async function loadConversation(id) {
   try {
     const res = await fetch(`/api/conversations/${id}`, { headers: { "X-Client-ID": clientId } });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(await apiError(res));
     const conv = await res.json();
     convId = conv.id;
     localStorage.setItem("last_conv_id", convId);
@@ -500,7 +532,7 @@ async function loadConversation(id) {
     setActiveConv();
     closeSidebar();
   } catch (e) {
-    console.warn("load conversation:", e.message);
+    appendMsg("error", `Could not load conversation: ${e.message}`);
   }
 }
 
@@ -508,7 +540,7 @@ async function deleteConversation(id) {
   if (!confirm("Delete this conversation?")) return;
   try {
     const res = await fetch(`/api/conversations/${id}`, { method: "DELETE", headers: { "X-Client-ID": clientId } });
-    if (!res.ok && res.status !== 204) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok && res.status !== 204) throw new Error(await apiError(res));
   } catch (e) {
     appendMsg("error", `Delete failed: ${e.message}`);
   }

@@ -222,7 +222,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	}
 
 	if err := scanner.Err(); err != nil {
+		// Stream died mid-response (headers already sent, so we can only signal
+		// via an SSE error event instead of an HTTP status).
 		log.Printf("/api/chat: scanner error: %v", err)
+		eventData, _ := json.Marshal(map[string]string{"error": "upstream stream failed"})
+		fmt.Fprintf(w, "event: error\ndata: %s\n\n", eventData)
+		flusher.Flush()
+		return
 	}
 
 	if persist {
