@@ -106,14 +106,29 @@ async function loadModels() {
   }
 }
 
-function appendMsg(role, text) {
+// Collapsed <details> block shown above a message's content inside its bubble.
+function createStoredReasoningBlock(text) {
+  const details = document.createElement("details");
+  details.className = "reasoning";
+  const summary = document.createElement("summary");
+  summary.textContent = "Thought process";
+  const p = document.createElement("p");
+  p.textContent = text;
+  details.append(summary, p);
+  return details;
+}
+
+function appendMsg(role, text, reasoning) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   if (role === "user") {
     div.textContent = text;
   } else {
+    // Content first, then prepend the reasoning block above it — assigning
+    // innerHTML would clobber children added before it.
     div.innerHTML = renderMarkdown(text);
     decorateCodeBlocks(div);
+    if (reasoning) div.prepend(createStoredReasoningBlock(reasoning));
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -235,13 +250,19 @@ async function sendMessage(e) {
 
   // Throttle markdown re-renders to one per animation frame.
   let renderPending = false;
+  // Rewrites the bubble's content; innerHTML clobbers children, so the
+  // reasoning block (a live DOM node) must be re-attached after every render.
+  const renderAssistant = () => {
+    assistantDiv.innerHTML = renderMarkdown(rawText);
+    if (reasoningBlock) assistantDiv.prepend(reasoningBlock.details); // keep it inside the bubble
+    decorateCodeBlocks(assistantDiv);
+  };
   const scheduleRender = () => {
     if (renderPending) return;
     renderPending = true;
     requestAnimationFrame(() => {
       renderPending = false;
-      assistantDiv.innerHTML = renderMarkdown(rawText);
-      decorateCodeBlocks(assistantDiv);
+      renderAssistant();
       log.scrollTop = log.scrollHeight;
     });
   };
@@ -283,10 +304,10 @@ async function sendMessage(e) {
         try {
           const delta = JSON.parse(dataStr);
           if (delta.reasoning) {
-            hideLoading();
             if (!reasoningBlock) {
+              hideLoading();
               reasoningBlock = createReasoningBlock();
-              log.insertBefore(reasoningBlock.details, assistantDiv);
+              assistantDiv.prepend(reasoningBlock.details);
             }
             reasoningBlock.p.textContent += delta.reasoning;
             log.scrollTop = log.scrollHeight;
@@ -307,8 +328,7 @@ async function sendMessage(e) {
     }
 
     // Final render without further throttling.
-    assistantDiv.innerHTML = renderMarkdown(rawText);
-    decorateCodeBlocks(assistantDiv);
+    renderAssistant();
   } catch (e) {
     if (e.name !== "AbortError") {
       assistantDiv.remove();
@@ -439,7 +459,9 @@ async function loadConversation(id) {
     convId = conv.id;
     localStorage.setItem("last_conv_id", convId);
     log.innerHTML = "";
-    for (const m of conv.messages || []) appendMsg(m.role, String(m.content ?? ""));
+    for (const m of conv.messages || []) {
+      appendMsg(m.role, String(m.content ?? ""), m.reasoning ? String(m.reasoning) : undefined);
+    }
     log.scrollTop = 0; // history loads top-down; stay at the start
     setActiveConv();
     closeSidebar();

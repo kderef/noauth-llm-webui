@@ -25,7 +25,9 @@
   .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); min-width: 3rem; border-bottom-left-radius: 4px; }
   .msg.error { align-self: center; color: #f88; background: none; font-size: 0.9rem; }
 
-  details.reasoning { max-width: 46rem; align-self: flex-start; color: var(--muted); font-size: 0.85rem; margin-bottom: -0.25rem; }
+  /* reasoning block lives inside the assistant bubble */
+  details.reasoning { color: var(--muted); font-size: 0.85em; margin-bottom: 0.4rem; padding-bottom: 0.4rem; border-bottom: 1px dashed var(--border); }
+  details.reasoning:first-child { margin-top: 0; }
   details.reasoning summary { cursor: pointer; user-select: none; }
   details.reasoning p { white-space: pre-wrap; margin: 0.35rem 0; padding-left: 1rem; border-left: 2px solid var(--border); }
 
