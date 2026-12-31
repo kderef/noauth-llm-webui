@@ -169,6 +169,19 @@ fileInput.addEventListener("change", async () => {
   fileInput.value = "";
 });
 
+// Indicator shown inside the assistant bubble while waiting for the first
+// token — cold models can take a while to spin up.
+function createLoadingIndicator() {
+  const el = document.createElement("span");
+  el.className = "loading-indicator";
+  el.append(document.createTextNode("Thinking "));
+  const dots = document.createElement("span");
+  dots.className = "dots";
+  for (let i = 0; i < 3; i++) dots.appendChild(document.createElement("span"));
+  el.append(dots);
+  return el;
+}
+
 function createReasoningBlock() {
   const details = document.createElement("details");
   details.className = "reasoning";
@@ -193,6 +206,17 @@ async function sendMessage(e) {
   input.style.height = "auto";
 
   const assistantDiv = appendMsg("assistant", "");
+  let loadingEl = createLoadingIndicator();
+  assistantDiv.appendChild(loadingEl);
+  log.scrollTop = log.scrollHeight;
+  // Idempotent: called when the first content/reasoning delta arrives, and on
+  // abort/error paths (where the whole bubble may already be gone).
+  const hideLoading = () => {
+    if (loadingEl) {
+      loadingEl.remove(); // no-op if the bubble was already removed
+      loadingEl = null;
+    }
+  };
   let reasoningBlock = null;
   let rawText = ""; // full accumulated markdown for the assistant message
 
@@ -250,6 +274,7 @@ async function sendMessage(e) {
         try {
           const delta = JSON.parse(dataStr);
           if (delta.reasoning) {
+            hideLoading();
             if (!reasoningBlock) {
               reasoningBlock = createReasoningBlock();
               log.insertBefore(reasoningBlock.details, assistantDiv);
@@ -258,6 +283,7 @@ async function sendMessage(e) {
             log.scrollTop = log.scrollHeight;
           }
           if (delta.content) {
+            hideLoading();
             rawText += delta.content;
             scheduleRender();
           }
@@ -278,6 +304,7 @@ async function sendMessage(e) {
       assistantDiv.remove(); // aborted before any content — drop the empty bubble
     }
   } finally {
+    hideLoading();
     controller = null;
     sendBtn.hidden = false;
     stopBtn.hidden = true;
