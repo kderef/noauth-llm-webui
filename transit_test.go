@@ -209,6 +209,31 @@ func TestTransitStartIsDestination(t *testing.T) {
 	}
 }
 
+func TestTransitBetterJourney(t *testing.T) {
+	at := func(start, end int) transitJourney {
+		return transitJourney{Start: transitNow.Add(time.Duration(start) * time.Minute), End: transitNow.Add(time.Duration(end) * time.Minute)}
+	}
+	bus := []transitJourney{at(0, 60), at(10, 70)}
+	for _, c := range []struct {
+		found, others []transitJourney
+		arriveBy      bool
+		want          string
+		start         int
+	}{
+		{bus, []transitJourney{at(5, 40), at(20, 65)}, false, " (arrives 20 minutes earlier)", 5},
+		{bus, []transitJourney{at(5, 46)}, false, "", -1},
+		{bus, []transitJourney{at(5, 40), at(55, 80)}, true, " (leaves 45 minutes later)", 55},
+		{bus, []transitJourney{at(20, 30)}, true, "", -1},
+		{bus, nil, true, "", -1},
+		{nil, []transitJourney{at(5, 40)}, false, "", 5},
+	} {
+		got, gain := betterJourney(c.found, c.others, c.arriveBy)
+		if gain != c.want || (got == nil) != (c.start < 0) || got != nil && !got.Start.Equal(at(c.start, 0).Start) {
+			t.Errorf("%+v = %v, %q", c, got, gain)
+		}
+	}
+}
+
 func TestTransitRetries(t *testing.T) {
 	oldURL, oldWait := transitURL, transitRetryWait
 	t.Cleanup(func() { transitURL, transitRetryWait = oldURL, oldWait })

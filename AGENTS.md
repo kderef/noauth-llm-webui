@@ -102,6 +102,7 @@ Facts, tested on `qwen4-radiance`:
 - **Towns become their main station** (`findSpot`): the service would start with a walk from the centre. "Den Bosch" has to be looked up as "'s-Hertogenbosch". Postcodes don't work.
 - A station's bus stops are separate stops, hence the 250 m radius. The service can't filter by line, so `line` fetches 90 minutes and filters here.
 - The default walk of at most 15 minutes left train-only journeys from an address without results; it is 30 now.
+- **With `vehicle` set, the journey is also planned with all transport** (one extra request), and `betterJourney` adds the best other one if it saves 15 minutes: a later departure with `arrive_by`, else an earlier arrival. Asked for a bus where the train was better, the model named both in 10 of 10 tries; without thinking it sometimes calls the train option a bus.
 - Notices are sent for weeks ahead; only those that apply at the time of travel are passed on. They are third-party text.
 - Tested on `qwen4-35B-uncensored`, thinking `none` and `low`: right tool in 20 of 20 over 10 kinds of question, including sums, dates, weather, haikus and searches. With `low` it sometimes works out the date first and asks for the starting point without calling this tool.
 

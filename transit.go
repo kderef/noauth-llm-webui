@@ -27,6 +27,7 @@ const (
 	addressRadius     = 500              // metres: stops near an address
 	mainStationMetres = 15000            // how far a town's main station may be from its centre
 	maxWalk           = 30 * time.Minute // to the first stop, and from the last
+	clearlyBetter     = 15 * time.Minute // what other transport must save to be mentioned
 	transitTimeout    = 25 * time.Second
 
 	// Transitous wants the app's name, version and a contact address in every request.
@@ -375,12 +376,19 @@ func journeys(ctx context.Context, from, to spot, modes string, when time.Time, 
 	// By default at most 15 minutes, too short for a station without taking the bus.
 	q.Set("maxPreTransitTime", strconv.Itoa(int(maxWalk.Seconds())))
 	q.Set("maxPostTransitTime", strconv.Itoa(int(maxWalk.Seconds())))
-	var data struct {
+	type plan struct {
 		Direct []transitJourney `json:"direct"` // on foot
 		Found  []transitJourney `json:"itineraries"`
 	}
+	var data, all plan
 	if err := getTransitJSON(ctx, "/v6/plan", q, &data); err != nil {
 		return "", err
+	}
+	if modes != "" { // an extra: without it the answer is still good
+		q.Del("transitModes")
+		if err := getTransitJSON(ctx, "/v6/plan", q, &all); err != nil {
+			all = plan{}
+		}
 	}
 
 	var sb strings.Builder
@@ -397,7 +405,8 @@ func journeys(ctx context.Context, from, to spot, modes string, when time.Time, 
 		}
 	}
 	found := sensible(data.Found)
-	if len(found) == 0 {
+	better, gain := betterJourney(found, sensible(all.Found), arriveBy)
+	if len(found) == 0 && better == nil {
 		sb.WriteString("\nNo public transport found around that time.")
 		return sb.String(), nil
 	}
@@ -409,8 +418,18 @@ func journeys(ctx context.Context, from, to spot, modes string, when time.Time, 
 		}
 	}
 	var notices noticeList
+	if len(found) == 0 {
+		sb.WriteString("\nNothing found with only the kind of transport asked for.\n")
+	}
 	for i, j := range found {
 		fmt.Fprintf(&sb, "\nOption %d: %s\n", i+1, j.describe(from, to, now.Location()))
+	}
+	if better != nil {
+		fmt.Fprintf(&sb, "\nBetter with other transport%s, so tell the user about this one too: %s\n",
+			gain, better.describe(from, to, now.Location()))
+		found = append(found, *better)
+	}
+	for _, j := range found {
 		for _, leg := range j.Legs {
 			for _, alerts := range [][]transitNotice{leg.Alerts, leg.From.Alerts, leg.To.Alerts} {
 				notices.add(alerts, leg.Start, leg.End)
@@ -420,6 +439,31 @@ func journeys(ctx context.Context, from, to spot, modes string, when time.Time, 
 	sb.WriteString(notices.String())
 	sb.WriteString("\nFares are not known.")
 	return sb.String(), nil
+}
+
+// betterJourney returns the best of others if it clearly beats the best of found, and
+// by how much. When arriving by some time, the best leaves last; else it arrives first.
+func betterJourney(found, others []transitJourney, arriveBy bool) (*transitJourney, string) {
+	if len(others) == 0 {
+		return nil, ""
+	}
+	compare := func(a, b transitJourney) int { return a.End.Compare(b.End) }
+	if arriveBy {
+		compare = func(a, b transitJourney) int { return b.Start.Compare(a.Start) }
+	}
+	best := slices.MinFunc(others, compare)
+	if len(found) == 0 {
+		return &best, ""
+	}
+	asked := slices.MinFunc(found, compare)
+	gain, what, how := asked.End.Sub(best.End), "arrives", "earlier"
+	if arriveBy {
+		gain, what, how = best.Start.Sub(asked.Start), "leaves", "later"
+	}
+	if gain < clearlyBetter {
+		return nil, ""
+	}
+	return &best, fmt.Sprintf(" (%s %s %s)", what, minutes(gain), how)
 }
 
 // sensible drops journeys that take far longer than the quickest, such as one with
