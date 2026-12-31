@@ -27,3 +27,8 @@ configs:
       server:
         limiter: false # bot protection for public instances; would block the app
         image_proxy: false
+      engines: # on top of the defaults, so that one blocking us doesn't end all searching
+        - name: duckduckgo web
+          disabled: false
+        - name: yahoo
+          disabled: false

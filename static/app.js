@@ -7,6 +7,7 @@ const effortBtn = document.getElementById("effortBtn");
 const effortWrap = effortBtn.closest(".effort-wrap");
 const effortLabel = document.getElementById("effortLabel");
 const effortMenu = document.getElementById("effortMenu");
+const searchBtn = document.getElementById("searchBtn");
 const modelHeat = document.getElementById("modelHeat");
 const modelHint = document.getElementById("modelHint");
 const form = document.getElementById("composer");
@@ -248,7 +249,65 @@ function createStoredReasoningBlock(text) {
   return details;
 }
 
-function appendMsg(role, text, { reasoning, canRegenerate } = {}) {
+// Collapsed block listing a reply's web searches and the pages they found. Used
+// for stored steps and, through update(), for tool events of a live reply.
+function createSearchBlock() {
+  const details = document.createElement("details");
+  details.className = "reasoning searches";
+  const summary = document.createElement("summary");
+  const list = document.createElement("div");
+  details.append(summary, list);
+  const steps = new Map(); // call id -> latest state
+
+  const queryOf = (step) => {
+    try {
+      const { query } = JSON.parse(step.arguments);
+      return query ? `“${query}”` : "the web";
+    } catch {
+      return "the web";
+    }
+  };
+
+  // busy adds dots: a search is running, or the model is reading the results.
+  const render = (busy) => {
+    const all = [...steps.values()];
+    const running = all.find((s) => !s.done);
+    let label;
+    if (running) label = `Searching for ${queryOf(running)} `;
+    else if (all.every((s) => s.failed)) label = "Web search failed ";
+    else {
+      label = `Searched for ${queryOf(all.find((s) => !s.failed))} `;
+      if (all.length > 1) label += `and ${all.length - 1} more `;
+    }
+    summary.replaceChildren(label, ...(busy ? [createDots()] : []));
+
+    list.replaceChildren(...all.flatMap((step) => {
+      const title = document.createElement("p");
+      title.textContent = queryOf(step);
+      if (step.done && !step.sources?.length) title.append(step.failed ? ": search failed" : ": no results");
+      const links = document.createElement("ul");
+      for (const { title, url } of step.sources || []) {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = url; // the server only passes on http(s) addresses
+        a.textContent = title || url;
+        const host = document.createElement("span");
+        host.className = "host";
+        host.textContent = url.split("/")[2] || "";
+        li.append(a, host);
+        links.append(li);
+      }
+      return links.children.length ? [title, links] : [title];
+    }));
+  };
+  const update = (step, busy) => {
+    steps.set(step.id, step);
+    render(busy);
+  };
+  return { details, update, render };
+}
+
+function appendMsg(role, text, { reasoning, steps, canRegenerate } = {}) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   if (role === "user") {
@@ -258,6 +317,11 @@ function appendMsg(role, text, { reasoning, canRegenerate } = {}) {
     // innerHTML would clobber children added before it.
     div.innerHTML = renderMarkdown(text);
     decorateCodeBlocks(div);
+    if (steps?.length) {
+      const search = createSearchBlock();
+      for (const step of steps) search.update({ ...step, done: true }, false);
+      div.prepend(search.details);
+    }
     if (reasoning) div.prepend(createStoredReasoningBlock(reasoning));
     if (role === "assistant" && text) appendReplyActions(div, text, canRegenerate);
   }
@@ -446,6 +510,8 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
     }
   };
   let reasoningBlock = null;
+  let searchBlock = null;
+  let activity = null; // what the dots show: "reasoning", "search", or null
   let rawText = ""; // full accumulated markdown for the assistant message
   let streamError = null; // set when the server emits an in-stream error event
   let warning = null; // reply is complete, but the server could not save it
@@ -466,13 +532,23 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
   // Throttle markdown re-renders to one per animation frame.
   let renderFrame = 0;
   // Rewrites the bubble's content; innerHTML clobbers children, so the
-  // reasoning block (a live DOM node) must be re-attached after every render.
+  // blocks above it (live DOM nodes) must be re-attached after every render.
+  const attachBlocks = () => {
+    assistantDiv.prepend(...[reasoningBlock, searchBlock].filter(Boolean).map((b) => b.details));
+  };
+  // With web search the model can alternate between thinking and searching.
+  const setActivity = (now) => {
+    if (now === activity) return;
+    activity = now;
+    reasoningBlock?.summary.replaceChildren(...(now === "reasoning" ? ["Thinking ", createDots()] : ["Thought process"]));
+    searchBlock?.render(now === "search");
+  };
   const renderAssistant = () => {
     // A frame still queued from the last delta would wipe notices added later.
     cancelAnimationFrame(renderFrame);
     renderFrame = 0;
     assistantDiv.innerHTML = renderMarkdown(rawText);
-    if (reasoningBlock) assistantDiv.prepend(reasoningBlock.details); // keep it inside the bubble
+    attachBlocks();
     decorateCodeBlocks(assistantDiv);
   };
   const scheduleRender = () => {
@@ -489,6 +565,7 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
         conversation_id: id,
         messages: oldDiv ? undefined : [{ role: "user", content }],
         regenerate_turn: regenerateTurn,
+        web_search: searchBtn.getAttribute("aria-pressed") === "true",
         reasoning_effort: effort || "none", // omitting it would leave thinking to the model's default
         attachment_ids: attachments.length ? attachments.map(([key]) => key) : undefined,
       }),
@@ -535,22 +612,30 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
             warning = String(delta.warning);
             continue;
           }
+          if (delta.tool) {
+            keepingScroll(() => {
+              hideLoading();
+              searchBlock ??= createSearchBlock();
+              searchBlock.update(delta.tool, true);
+              setActivity("search");
+              attachBlocks();
+            });
+            continue;
+          }
           if (delta.reasoning) {
             keepingScroll(() => {
+              hideLoading();
               if (!reasoningBlock) {
-                hideLoading();
                 reasoningBlock = createReasoningBlock();
-                assistantDiv.prepend(reasoningBlock.details);
+                attachBlocks();
               }
+              setActivity("reasoning");
               reasoningBlock.p.textContent += delta.reasoning;
             });
           }
           if (delta.content) {
             hideLoading();
-            // Reasoning is done — settle the summary label and drop the pulse.
-            if (reasoningBlock) {
-              reasoningBlock.summary.replaceChildren(document.createTextNode("Thought process"));
-            }
+            setActivity(null); // settle the summary labels and drop the pulse
             rawText += delta.content;
             scheduleRender();
           }
@@ -588,9 +673,7 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
     }
   } finally {
     hideLoading();
-    if (reasoningBlock) {
-      reasoningBlock.summary.replaceChildren(document.createTextNode("Thought process"));
-    }
+    setActivity(null);
     streams.delete(id);
     updateComposer();
     refreshModelStates();
@@ -674,6 +757,21 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || effortMenu.hidden) return;
   setEffortMenuOpen(false);
   effortBtn.focus();
+});
+
+// Web search: on at every page load, deliberately not remembered.
+searchBtn.addEventListener("click", () => {
+  const on = searchBtn.getAttribute("aria-pressed") !== "true";
+  searchBtn.setAttribute("aria-pressed", String(on));
+  searchBtn.title = `Web search is ${on ? "on" : "off"}`;
+});
+
+// Links in replies open in a new tab; leaving the page would stop a reply.
+log.addEventListener("click", (e) => {
+  const link = e.target.closest("a[href]");
+  if (!link) return;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
 });
 
 // --- conversations sidebar ---
@@ -819,6 +917,7 @@ async function loadConversation(id, { keepScroll = false } = {}) {
     for (const m of conv.messages || []) {
       appendMsg(m.role, String(m.content ?? ""), {
         reasoning: m.reasoning ? String(m.reasoning) : undefined,
+        steps: m.steps,
         // Same rule as the server: not when the prompt had images.
         canRegenerate: prev?.role === "user" && !!prev.content && !prev.lost_images,
       });

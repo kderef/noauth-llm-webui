@@ -63,7 +63,7 @@ func fakeSearch(t *testing.T, status int, body string) *[]string {
 	return queries
 }
 
-const searchJSON = `{"results":[{"title":"Bad","url":"javascript:alert(1)","content":"x"},{"title":"Page","url":"https://example.com/a","content":"snippet"}]}`
+const searchJSON = `{"results":[{"title":"Bad","url":"javascript:alert(1)","content":"x"},{"title":"No host","url":"http:///url?q=1","content":"x"},{"title":"Page","url":"https://example.com/a","content":"snippet"}]}`
 
 func roles(payload map[string]any) string {
 	var out []string
@@ -137,6 +137,13 @@ func TestSearchLoopIsBounded(t *testing.T) {
 	p := seen()
 	if len(p) != maxToolRounds || p[maxToolRounds-1]["tool_choice"] != "none" || p[0]["tool_choice"] != "required" {
 		t.Errorf("got %d rounds, last tool_choice %v", len(p), p[len(p)-1]["tool_choice"])
+	}
+	for i, payload := range p {
+		msgs := payload["messages"].([]any)
+		text, _ := msgs[len(msgs)-1].(map[string]any)["content"].(string)
+		if got, want := strings.HasSuffix(text, lastRoundNote), i == maxToolRounds-1; got != want {
+			t.Errorf("round %d: limit note = %v, want %v", i+1, got, want)
+		}
 	}
 	if len(*queries) != 0 {
 		t.Errorf("searched with broken arguments: %q", *queries)

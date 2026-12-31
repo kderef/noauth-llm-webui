@@ -10,8 +10,8 @@ go run .
 
 Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` still works.
 
-### Web search (in progress)
-Search results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. The server can use it, but the page has no switch for it yet.
+### Web search
+The model can search the web before it answers. The Search button below the message box turns this off; it is on again after every page load. Results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. Without it, chats still work, but the model can't look things up.
 
 ```sh
 docker compose up -d                          # start, on 127.0.0.1:8888
@@ -24,5 +24,5 @@ docker compose pull && docker compose up -d   # update, if results dry up
 - [x] Query the Radiance OpenAI API endpoint at http://localhost:8000/v1
 - [x] Inline markdown, code block, and think block support
 - [x] Mobile browser support
-- [ ] Web search
+- [x] Web search
 

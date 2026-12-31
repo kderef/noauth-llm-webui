@@ -308,6 +308,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		if roundReasoning.Len() > 0 {
 			first["reasoning_content"] = strings.TrimSpace(roundReasoning.String())
 		}
+		if round == maxToolRounds-1 {
+			last := msgs[len(msgs)-1].(map[string]any)
+			last["content"] = done[len(done)-1].Result + lastRoundNote
+		}
 		upstreamMsgs = append(upstreamMsgs, msgs...)
 	}
 	if streamErr != "" {
