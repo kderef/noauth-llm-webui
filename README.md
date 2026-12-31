@@ -10,10 +10,19 @@ go run .
 
 Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` still works.
 
+### Web search (in progress)
+Search results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. The chat does not use it yet.
+
+```sh
+docker compose up -d                          # start, on 127.0.0.1:8888
+docker compose pull && docker compose up -d   # update, if results dry up
+```
+
 ### Project goals
 - [x] Reachable within my network through port 6969
 - [x] Web interface with a chat bar, model selection, thinking menu, and file uploading
 - [x] Query the Radiance OpenAI API endpoint at http://localhost:8000/v1
 - [x] Inline markdown, code block, and think block support
 - [x] Mobile browser support
+- [ ] Web search
 

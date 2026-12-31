@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; no pending milestones.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search) in progress, see below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -23,6 +23,21 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Attachments are ephemeral:** `/api/upload` keeps an in-memory map; read on chat send via `getUpload()` and released by `dropUploads()` only once the turn is kept, so a failed send can be retried. Unsent uploads expire after an hour and share a total size cap. No disk persistence yet.
 - Mux serves the embedded `static/` dir at `/`, so assets are `/app.js` and `/vendor/*` — there is no `/static/` prefix. Verify served paths against the mux before assuming JS is broken.
 
+## M5: web search (in progress)
+
+Decisions by the user: SearXNG through plain `docker compose` (not Podman), stdlib only preferred, no MCP and no skills, UI stays simple.
+
+- [x] SearXNG service (`docker-compose.yml`)
+- [ ] Server-side tool loop in `chat.go`, plus storage of tool steps
+- [ ] `web_search`, then `fetch_url` (must refuse private/loopback/link-local addresses when connecting, also after redirects)
+- [ ] UI: one search switch, collapsible tool steps, source links
+
+Facts, tested on `qwen4-radiance`:
+
+- **SearXNG:** `GET http://127.0.0.1:8888/search?q=...&format=json` → `results[]` with `title`, `url`, `content` (a snippet); about 25 results in under 1 s. JSON is off by default (403), the compose file enables it. Startup log errors about wikipedia/wikidata/openstreetmap are harmless: those engines want a `SEARXNG_CONTACT_URL`, left unset for privacy.
+- **Tool calls:** arrive as `delta.tool_calls[]` fragments grouped by `index` (id and name first, then argument pieces), several per reply possible, ending with `finish_reason: "tool_calls"`. `role: "tool"` results work, and `tool_choice: "none"` forces a text answer.
+- **`app.js` ignores SSE event names** and treats a top-level `error` as a failed reply, so tool events need their own shape, e.g. `{"tool": {...}}`.
+
 ## Code layout
 
 | Path | Role |
@@ -31,6 +46,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 | `chat.go` | `/api/models`, `/api/chat` SSE proxy: delta normalization, effort whitelist, history injection, persistence, auto-title |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
+| `docker-compose.yml` | SearXNG for web search, loopback only, settings inline |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
 | `main_test.go`, `store_test.go`, `regenerate_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 

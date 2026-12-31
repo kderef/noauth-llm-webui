@@ -1,0 +1,29 @@
+# SearXNG, the search engine behind the web search tool.
+#   start:  docker compose up -d
+#   update: docker compose pull && docker compose up -d
+name: simple-llm-interface
+
+services:
+  searxng:
+    # Not pinned on purpose: search sites change often and old versions stop working.
+    image: docker.io/searxng/searxng:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080" # this machine only, never the LAN
+    environment:
+      # SearXNG refuses to start with its default secret. Nothing here depends on
+      # it being private: loopback only, with the image proxy off.
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-simple-llm-interface-local}
+    configs:
+      - source: settings
+        target: /etc/searxng/settings.yml
+
+configs:
+  settings:
+    content: |
+      use_default_settings: true
+      search:
+        formats: [html, json] # json is off by default and the app needs it
+      server:
+        limiter: false # bot protection for public instances; would block the app
+        image_proxy: false
