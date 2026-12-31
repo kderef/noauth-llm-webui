@@ -36,6 +36,9 @@ let conversations = [];
 let navSeq = 0;
 // pending uploads: attachment_id -> {name, is_image}
 const pendingAttachments = new Map();
+// Chips of files still being uploaded. Send is off until this is empty, or the
+// message would go without them.
+const uploadingChips = new Set();
 
 // Client identity for conversation storage. crypto.randomUUID requires a secure
 // context, which plain-HTTP LAN access (http://<ip>:6969) is not — fall back to
@@ -381,7 +384,8 @@ function appendMsg(role, text, { reasoning, steps, canRegenerate } = {}) {
   return div;
 }
 
-function appendAttachmentChip(attachmentId, name) {
+// Without an id the file is still uploading; finishChip() completes the chip.
+function appendAttachmentChip(name, attachmentId) {
   const chip = document.createElement("span");
   chip.className = "chip";
   const label = document.createElement("span");
@@ -391,12 +395,28 @@ function appendAttachmentChip(attachmentId, name) {
   removeBtn.className = "x";
   removeBtn.textContent = "×";
   removeBtn.title = "Remove attachment";
+  removeBtn.setAttribute("aria-label", `Remove ${name}`);
   removeBtn.addEventListener("click", () => {
-    pendingAttachments.delete(attachmentId);
+    pendingAttachments.delete(chip.dataset.id);
+    uploadingChips.delete(chip); // attachFiles() then ignores the result
     chip.remove();
+    updateComposer();
   });
   chip.append(label, removeBtn);
+  if (attachmentId) {
+    chip.dataset.id = attachmentId;
+  } else {
+    label.after(createDots());
+    uploadingChips.add(chip);
+  }
   attachRow.appendChild(chip);
+  return chip;
+}
+
+function finishChip(chip, attachmentId) {
+  uploadingChips.delete(chip);
+  chip.dataset.id = attachmentId;
+  chip.querySelector(".dots").remove();
 }
 
 attachBtn.addEventListener("click", () => fileInput.click());
@@ -434,35 +454,84 @@ async function shrinkImage(file) {
   }
 }
 
-fileInput.addEventListener("change", async () => {
-  for (const file of fileInput.files) {
+async function uploadFile(file) {
+  // SVG is text, and goes to the model as such.
+  const isPhoto = file.type.startsWith("image/") && file.type !== "image/svg+xml";
+  const upload = isPhoto ? await shrinkImage(file) : file;
+  if (upload.size > maxUploadBytes) throw new Error("larger than 2 MB");
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",")[1]); // strip data:...;base64, prefix
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(upload);
+  });
+  const res = await fetch("/api/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
+    body: JSON.stringify({ name: file.name, mime: upload.type, data }),
+  });
+  if (!res.ok) throw new Error(await apiError(res));
+  return res.json();
+}
+
+// Adds files to the next message, whether picked, pasted or dropped.
+async function attachFiles(files) {
+  const queue = files.map((file) => [file, appendAttachmentChip(file.name)]);
+  updateComposer();
+  for (const [file, chip] of queue) {
+    if (!uploadingChips.has(chip)) continue; // removed while it waited
     try {
-      // SVG is text, and goes to the model as such.
-      const isPhoto = file.type.startsWith("image/") && file.type !== "image/svg+xml";
-      const upload = isPhoto ? await shrinkImage(file) : file;
-      if (upload.size > maxUploadBytes) throw new Error("larger than 2 MB");
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(",")[1]); // strip data:...;base64, prefix
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(upload);
-      });
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
-        body: JSON.stringify({ name: file.name, mime: upload.type, data }),
-      });
-      if (!res.ok) {
-        throw new Error(await apiError(res));
-      }
-      const info = await res.json();
+      const info = await uploadFile(file);
+      if (!uploadingChips.has(chip)) continue;
       pendingAttachments.set(info.id, { name: info.name, is_image: info.mime.startsWith("image/") });
-      appendAttachmentChip(info.id, info.name);
+      finishChip(chip, info.id);
     } catch (e) {
+      if (!uploadingChips.delete(chip)) continue;
+      chip.remove();
       appendMsg("error", `Upload failed (${file.name}): ${e.message}`);
+    } finally {
+      updateComposer();
     }
   }
-  fileInput.value = "";
+}
+
+fileInput.addEventListener("change", () => {
+  const files = [...fileInput.files];
+  fileInput.value = ""; // so that the same file can be picked again
+  attachFiles(files);
+});
+
+document.addEventListener("paste", (e) => {
+  const data = e.clipboardData;
+  if (!data?.files.length || serverOffline) return;
+  // Office programs add a picture of the copied text; the text is what's wanted.
+  // A copied image has no plain text, and a copied file no HTML.
+  if (data.types.includes("text/html") && data.getData("text/plain").trim()) return;
+  e.preventDefault();
+  attachFiles([...data.files]);
+  input.focus();
+});
+
+// Files can be dropped anywhere on the page. Always handled, because by default
+// the browser would leave the page and open the file.
+const hasFiles = (e) => !!e.dataTransfer?.types.includes("Files");
+
+document.addEventListener("dragover", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = serverOffline ? "none" : "copy";
+  document.body.classList.add("dragging");
+});
+document.addEventListener("dragleave", (e) => {
+  if (!e.relatedTarget) document.body.classList.remove("dragging"); // left the window
+});
+document.addEventListener("drop", (e) => {
+  document.body.classList.remove("dragging");
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  if (serverOffline) return;
+  attachFiles([...e.dataTransfer.files]);
+  input.focus();
 });
 
 // Three pulsing dots (the existing dot-pulse animation), reused by the
@@ -524,6 +593,8 @@ jumpBtn.addEventListener("click", () => {
 function updateComposer() {
   const streaming = streams.has(convId);
   sendBtn.hidden = streaming;
+  sendBtn.disabled = uploadingChips.size > 0;
+  sendBtn.title = sendBtn.disabled ? "Waiting for uploads" : "Send";
   stopBtn.hidden = !streaming;
   document.body.classList.toggle("streaming", streaming);
   markConvs();
@@ -539,7 +610,7 @@ function restoreFailedDraft(id) {
   input.dispatchEvent(new Event("input")); // resize
   for (const [attachmentId, info] of draft.attachments) {
     pendingAttachments.set(attachmentId, info);
-    appendAttachmentChip(attachmentId, info.name);
+    appendAttachmentChip(info.name, attachmentId);
   }
   if (draft.error) appendMsg("error", `Error: ${draft.error}`);
 }
@@ -555,7 +626,7 @@ async function sendMessage(e) {
   e.preventDefault();
   const content = input.value.trim();
   const id = convId; // the user may open another chat while this one streams
-  if ((!content && pendingAttachments.size === 0) || streams.has(id)) return;
+  if ((!content && pendingAttachments.size === 0) || uploadingChips.size > 0 || streams.has(id)) return;
 
   const attachments = [...pendingAttachments];
   attachRow.innerHTML = "";

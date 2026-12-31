@@ -132,6 +132,7 @@
   form#composer { width: 100%; max-width: calc(var(--column) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter) 1.25rem; }
   .card { background: var(--raised); border: 1px solid var(--line); border-radius: 16px; padding: 0.5rem; transition: border-color 0.15s; }
   .card:focus-within { border-color: #6b827b; }
+  body.dragging .card { border: 1px dashed var(--warm); background: var(--hover); }
   textarea { display: block; width: 100%; background: none; border: none; padding: 0.4rem 0.6rem; font-size: 16px; resize: none; min-height: 2.75rem; max-height: 10rem; line-height: 1.75; letter-spacing: 0.03em; }
   textarea::placeholder { color: var(--muted); opacity: 1; }
   .toolbar { display: flex; align-items: center; gap: 0.25rem; margin-top: 0.25rem; font-size: 0.85rem; color: var(--muted); }
@@ -144,6 +145,7 @@
   .round-btn { width: var(--tap); height: var(--tap); border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; margin-left: auto; }
   .send-btn { background: var(--warm); color: var(--on-warm); }
   .send-btn:hover { background: #f8c484; }
+  .send-btn:disabled { background: var(--hover); color: var(--muted); }
   .stop-btn { background: var(--stop); color: #fff; }
   .stop-btn:hover { background: #c93a3f; }
 
@@ -165,6 +167,7 @@
   .attach-row { display: flex; gap: 0.4rem; flex-wrap: wrap; }
   .attach-row:not(:empty) { padding: 0.25rem 0.35rem; }
   .chip { display: flex; align-items: center; background: var(--hover); border-radius: 8px; padding-left: 0.65rem; font-size: 0.8rem; }
+  .chip .dots { margin-left: 0.5rem; }
   .chip .x { width: 2rem; height: 2rem; color: var(--muted); font-size: 1rem; }
   .chip .x:hover { color: var(--danger); }
 
