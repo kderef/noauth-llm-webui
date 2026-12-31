@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages) works on the server; the chat page still labels a page read as a search. **Next: finish that, then M6, PDF uploads** (researched, no code yet). Both below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages) and the calculator are complete. **Next: M6, PDF uploads** (researched, no code yet), below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -30,12 +30,12 @@ Decisions by the user: SearXNG through plain `docker compose` (not Podman), stdl
 - [x] SearXNG service (`docker-compose.yml`)
 - [x] Server-side tool loop in `chat.go`, storage of tool steps, `web_search` (request field `web_search: true`)
 - [x] `fetch_url` on the server (`fetch.go`, `htmltext.go`)
-- [ ] UI for `fetch_url`: `createSearchBlock()` only knows `query`, so a page read shows as "Searched for the web"
+- [x] UI for `fetch_url`; wording per tool is in `toolLabels` (`app.js`), so a new tool needs an entry there
 - [x] UI: Search button (on at every page load, not remembered, by the user's choice), collapsible search block with source links
 
 How it works:
 
-- **Round 1 forces a choice** (`tool_choice: "required"`) between `web_search` and `answer_directly`; the latter is internal, never stored or shown. Don't replace this with prompt wording: left free, the model skipped the search in up to 10 of 10 tries and invented detailed answers. Forced, it searched 48 of 48 times where needed.
+- **With Search on, round 1 forces a choice** (`tool_choice: "required"`) between the tools and `answer_directly`; the latter is internal, never stored or shown. Don't replace this with prompt wording: left free, the model skipped the search in up to 10 of 10 tries and invented detailed answers. Forced, it searched 48 of 48 times where needed.
 - At most `maxToolRounds` model calls per turn; the last has `tool_choice: "none"` and `lastRoundNote` on the final results. Without the note the model wrote a raw `<tool_call>` block as its answer in 21 of 24 tries, with it in 0 of 24.
 - **Steps are stored inside the assistant message** (`steps`), so a turn stays one user and one assistant message (regenerate counts on that). `toolMessages()` expands them for upstream.
 - **`fetch_url` can't reach the home network:** `checkAddr` runs in the dialer, on the address really connected to, so DNS tricks and redirects are covered. Ports 80 and 443 only, no proxy. Don't move the check to the URL.
@@ -43,7 +43,7 @@ How it works:
 - **Page length:** 15,000 characters per page, 30,000 per reply. The latest reply keeps its pages in full in the history; for older ones upstream gets the first 1,500 (`clipOldPages`), the stored copy stays whole.
 - **`htmltext.go` is a hand-written tag reader**, because Go's HTML parser is not in the stdlib. It prefers `<main>` and drops menus. Pages that need JavaScript, PDFs and encodings other than UTF-8 and Western European give a clear error.
 - **A failed search is a tool result**, not a failed turn. SearXNG answers 200 with zero results when engines block it; `unresponsive_engines` tells that apart from "nothing found".
-- SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources}}`, sent before and after each call.
+- SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources}}`, sent before and after each call; `result` too, for `calculate` only.
 
 Facts, tested on `qwen4-radiance`:
 
@@ -57,6 +57,15 @@ Facts, tested on `qwen4-radiance`:
 - **Live status:** `setActivity()` in `streamReply` moves the dots between the thinking and search blocks; `createSearchBlock()` renders both live and stored steps.
 - **Engines:** the compose file adds `duckduckgo web` and `yahoo` to SearXNG's two defaults. When tried, `google` returned links without a host, and `brave`, `qwant`, `yep` and `bing` returned nothing.
 
+## Calculator
+
+- `calculate` (`calc.go`) is offered in **every** turn, also with Search off (`tool_choice: "auto"`, no system prompt) and after `answer_directly`. So every chat request now carries `tools`.
+- Exact fractions (`big.Rat`); a rounded result starts with `≈`. Length and power size are limited, because a page could steer the expression.
+- `%` is refused with a hint, because `200 + 10%` has two meanings.
+- Results are never `note()`d as seen addresses (`noteStep`): the model picks them, and a plain number can be an IP address.
+- Tested on `qwen4-radiance`, thinking `none` and `low`, Search on and off: used and correct in 18 of 18 maths questions, unused for 4 of 4 haikus. After rewording `lastRoundNote` and `directTool`: no raw `<tool_call>` in 12 forced last rounds, and 8 of 8 current-facts questions still searched.
+- `qwen3.8-27b` (seen 2026-12-31) refused every prompt: it fills the graphics memory, leaving a 48-token context. Not a fault of this app.
+
 ## Code layout
 
 | Path | Role |
@@ -65,11 +74,12 @@ Facts, tested on `qwen4-radiance`:
 | `chat.go` | `/api/models`, `/api/chat` SSE proxy: delta normalization, effort whitelist, history injection, persistence, auto-title |
 | `tools.go` | `web_search` via SearXNG, tool definitions, system prompt, running calls and formatting them for upstream |
 | `fetch.go`, `htmltext.go` | `fetch_url`: address checks, download, limits; HTML to text |
+| `calc.go` | `calculate`: expression parser and number formatting |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go`, `fetch_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 

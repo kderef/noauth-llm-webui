@@ -86,7 +86,7 @@ func TestWebSearchLoop(t *testing.T) {
 		t.Errorf("queries = %q", got)
 	}
 	p := seen()
-	if len(p) != 2 || len(p[0]["tools"].([]any)) != 3 || len(p[1]["tools"].([]any)) != 2 || p[1]["tool_choice"] != "auto" {
+	if len(p) != 2 || len(p[0]["tools"].([]any)) != 4 || len(p[1]["tools"].([]any)) != 3 || p[1]["tool_choice"] != "auto" {
 		t.Fatalf("upstream calls = %v", p)
 	}
 	if got, want := roles(p[1]), "system user assistant user assistant user assistant tool tool"; got != want {
@@ -109,8 +109,8 @@ func TestWebSearchLoop(t *testing.T) {
 	if got, want := roles(p[2]), "user assistant user assistant user assistant tool tool assistant user"; got != want {
 		t.Errorf("next turn roles = %q, want %q", got, want)
 	}
-	if p[2]["tools"] != nil {
-		t.Error("tools sent with search off")
+	if len(p[2]["tools"].([]any)) != 1 {
+		t.Error("search tools sent with search off")
 	}
 }
 
@@ -180,8 +180,8 @@ func TestAnswerWithoutSearching(t *testing.T) {
 		t.Errorf("queries %q, events:\n%s", *queries, out)
 	}
 	p := seen()
-	if len(p) != 2 || p[1]["tools"] != nil || p[1]["tool_choice"] != nil {
-		t.Errorf("second round should have no tools: %v", p)
+	if len(p) != 2 || len(p[1]["tools"].([]any)) != 1 || p[1]["tool_choice"] != "auto" {
+		t.Errorf("second round should only have the calculator: %v", p)
 	}
 	if msgs := storedMessages(t, st); len(msgs) != 6 || msgs[5].Content != "Answer." || msgs[5].Steps != nil {
 		t.Errorf("stored = %+v", msgs)

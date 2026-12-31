@@ -118,6 +118,14 @@ func (p *pageReader) note(text string) {
 	p.seen.WriteByte('\n')
 }
 
+// noteStep adds what a tool found. Calculated numbers are left out: the model
+// chose them, and a plain number can be an address.
+func (p *pageReader) noteStep(s toolStep) {
+	if !s.Failed && s.Name != calcToolName {
+		p.note(s.Result)
+	}
+}
+
 // knows reports whether the address was seen. Models tidy addresses up, so scheme,
 // "www.", a final slash and the fragment don't count.
 func (p *pageReader) knows(u *url.URL) bool {

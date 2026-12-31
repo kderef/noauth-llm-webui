@@ -179,9 +179,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 					pages.note(contentToString(m.Content))
 				}
 				for _, s := range m.Steps {
-					if !s.Failed {
-						pages.note(s.Result)
-					}
+					pages.noteStep(s)
 				}
 				// Only the latest reply keeps its pages in full. It is the last message,
 				// or the one before that when regenerating.
@@ -217,27 +215,26 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	if req.ReasoningEffort != "" && validEfforts[req.ReasoningEffort] {
 		payload["reasoning_effort"] = req.ReasoningEffort
 	}
-	if req.WebSearch {
-		payload["tools"] = []any{searchTool, fetchTool, directTool}
-		payload["tool_choice"] = "required"
-	}
-
 	flusher := w.(http.Flusher)
 	var reply, reasoning strings.Builder // accumulated over all rounds for persistence
 	var steps []toolStep
 	streamErr := "" // failure to report to the browser
 	searching := req.WebSearch
 
-	// Each round is one model call. Without tools there is exactly one; with tools
-	// the model may ask for searches, whose results go into the next round.
+	// Each round is one model call. The model may ask for tools, whose results go
+	// into the next round.
 	for round := 1; ; round++ {
-		if searching && round > 1 {
-			payload["tools"] = []any{searchTool, fetchTool}
-			payload["tool_choice"] = "auto"
-			if round == maxToolRounds {
-				payload["tool_choice"] = "none"
+		tools, choice := []any{calcTool}, "auto"
+		if searching {
+			tools = append(tools, searchTool, fetchTool)
+			if round == 1 {
+				tools, choice = append(tools, directTool), "required"
 			}
 		}
+		if round == maxToolRounds {
+			choice = "none"
+		}
+		payload["tools"], payload["tool_choice"] = tools, choice
 		payload["messages"] = upstreamMsgs
 		resp, err := postChat(r.Context(), baseURL, apiKey, payload)
 		if err != nil {
@@ -292,12 +289,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		if searching && round == 1 {
 			if calls = withoutDirect(calls); len(calls) == 0 {
 				searching = false
-				delete(payload, "tools")
-				delete(payload, "tool_choice")
 				continue
 			}
 		}
-		if !searching || round >= maxToolRounds {
+		if round >= maxToolRounds {
 			if strings.TrimSpace(reply.String()) == "" {
 				streamErr = "the model did not write an answer"
 			}
@@ -305,10 +300,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 
 		done := runCalls(r.Context(), &pages, round, calls, func(step toolStep, finished bool) {
-			sendEvent(w, "tool", map[string]any{"tool": map[string]any{
+			event := map[string]any{
 				"id": step.ID, "name": step.Name, "arguments": step.Arguments,
 				"done": finished, "failed": step.Failed, "sources": step.Sources,
-			}})
+			}
+			if step.Name == calcToolName {
+				event["result"] = step.Result // short, unlike pages and search results
+			}
+			sendEvent(w, "tool", map[string]any{"tool": event})
 			flusher.Flush()
 		})
 		if r.Context().Err() != nil {

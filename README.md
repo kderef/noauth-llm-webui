@@ -35,6 +35,9 @@ The model can search the web and read pages before it answers, also when you pas
 
 If results dry up, update as shown above: search sites change often.
 
+### Calculator
+The model uses a built-in calculator for sums, so amounts and percentages don't depend on its own arithmetic. It always works, also with Search off. Open the "Calculated" line above a reply to see what was worked out.
+
 ### Project goals
 - [x] Reachable within my network through port 6969
 - [x] Web interface with a chat bar, model selection, thinking menu, and file uploading
@@ -42,5 +45,6 @@ If results dry up, update as shown above: search sites change often.
 - [x] Inline markdown, code block, and think block support
 - [x] Mobile browser support
 - [x] Web search
+- [x] Calculator
 - [x] Runs as a Docker container
 

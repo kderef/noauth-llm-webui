@@ -76,6 +76,31 @@ var fetchTool = map[string]any{
 	},
 }
 
+const calcToolName = "calculate"
+
+// calcTool is offered in every turn, with or without web search.
+var calcTool = map[string]any{
+	"type": "function",
+	"function": map[string]any{
+		"name": calcToolName,
+		"description": "Calculator with exact results. Use it for all arithmetic beyond trivial sums " +
+			"(money, percentages, shares, unit conversions, homework), instead of working it out yourself.",
+		"parameters": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"expression": map[string]any{
+					"type": "string",
+					"description": "For example: round(184.60 * (1 + 12/100) / 3, 2). Operators + - * / ^ and parentheses, " +
+						"decimal point, no thousands separators, no % sign, no variables or units. Functions: sqrt, abs, " +
+						"round(x, decimals), floor, ceil, min, max, mod(a, b), exp, ln, log (base 10), sin, cos, tan, " +
+						"asin, acos, atan (radians); constants pi, e",
+				},
+			},
+			"required": []string{"expression"},
+		},
+	},
+}
+
 // directTool is offered next to the other tools in the first round, where the model must
 // pick one. Left to decide freely it often skips the search and makes up an answer,
 // whatever the prompt says. Choosing this is not a step: the user never sees it.
@@ -83,7 +108,7 @@ var directTool = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name": directToolName,
-		"description": "Answer without searching. Only for greetings, maths, writing, code, settled history, " +
+		"description": "Answer without searching or calculating. Only for greetings, writing, code, settled history, " +
 			"or questions about this conversation. Not for anything that may have changed in the past few years.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{}},
 	},
@@ -118,7 +143,7 @@ func searchPrompt(now time.Time) string {
 
 // lastRoundNote is added to the final results, for upstream only. With just
 // tool_choice "none" the model writes a raw <tool_call> block as its answer.
-const lastRoundNote = "\n\n(Search limit reached: no more searches or pages in this reply. " +
+const lastRoundNote = "\n\n(Tool limit reached: no more searches, pages or calculations in this reply. " +
 	"Answer the user now from the results so far, and say what you could not confirm.)"
 
 // toolMessages turns finished steps into the upstream format: per round, one
@@ -167,9 +192,8 @@ func runCalls(ctx context.Context, pages *pageReader, round int, calls []toolCal
 		if err != nil {
 			step.Failed = true
 			step.Result = "Error: " + err.Error()
-		} else {
-			pages.note(step.Result)
 		}
+		pages.noteStep(step)
 		report(step, true)
 		steps = append(steps, step)
 	}
@@ -180,8 +204,9 @@ func runCalls(ctx context.Context, pages *pageReader, round int, calls []toolCal
 // react to them instead of the whole turn failing.
 func runTool(ctx context.Context, pages *pageReader, call toolCall) (result string, sources []source, err error) {
 	var args struct {
-		Query string `json:"query"`
-		URL   string `json:"url"`
+		Query      string `json:"query"`
+		URL        string `json:"url"`
+		Expression string `json:"expression"`
 	}
 	bad := json.Unmarshal([]byte(call.Arguments), &args) != nil
 	switch call.Name {
@@ -195,6 +220,12 @@ func runTool(ctx context.Context, pages *pageReader, call toolCall) (result stri
 			return "", nil, errors.New("fetch_url needs a url")
 		}
 		return pages.read(ctx, args.URL)
+	case calcToolName:
+		if bad || strings.TrimSpace(args.Expression) == "" {
+			return "", nil, errors.New("calculate needs an expression")
+		}
+		result, err = calculate(args.Expression)
+		return result, nil, err
 	}
 	return "", nil, fmt.Errorf("unknown tool %q", call.Name)
 }

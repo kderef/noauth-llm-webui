@@ -254,6 +254,7 @@ function createStoredReasoningBlock(text) {
 const toolLabels = {
   web_search: { arg: "query", running: "Searching for", done: "Searched for", failed: "search failed" },
   fetch_url: { arg: "url", running: "Reading", done: "Read", failed: "could not be read" },
+  calculate: { arg: "expression", running: "Calculating", done: "Calculated", failed: "calculation failed" },
 };
 
 // Collapsed block listing a reply's tool calls and the pages they found. Used
@@ -273,6 +274,7 @@ function createSearchBlock() {
       value = JSON.parse(step.arguments)[labelsOf(step).arg];
     } catch { /* cut-off arguments */ }
     if (step.name === "fetch_url") return value ? String(value).replace(/^https?:\/\//, "") : "a page";
+    if (step.name === "calculate") return value ? String(value) : "a result";
     return value ? `“${value}”` : "the web";
   };
 
@@ -282,8 +284,10 @@ function createSearchBlock() {
     const running = all.find((s) => !s.done);
     let label;
     if (running) label = `${labelsOf(running).running} ${subjectOf(running)} `;
-    else if (all.every((s) => s.failed)) label = all.some((s) => s.name !== "fetch_url") ? "Web search failed " : "Page could not be read ";
-    else {
+    else if (all.every((s) => s.failed)) {
+      if (all.some((s) => s.name === "web_search")) label = "Web search failed ";
+      else label = all.some((s) => s.name === "fetch_url") ? "Page could not be read " : "Calculation failed ";
+    } else {
       const shown = all.find((s) => !s.failed);
       label = `${labelsOf(shown).done} ${subjectOf(shown)} `;
       if (all.length > 1) label += `and ${all.length - 1} more `;
@@ -293,7 +297,8 @@ function createSearchBlock() {
     list.replaceChildren(...all.flatMap((step) => {
       const title = document.createElement("p");
       title.textContent = subjectOf(step);
-      if (step.done && !step.sources?.length) title.append(`: ${step.failed ? labelsOf(step).failed : "no results"}`);
+      if (step.name === "calculate" && step.done && !step.failed) title.append(` = ${step.result}`);
+      else if (step.done && !step.sources?.length) title.append(`: ${step.failed ? labelsOf(step).failed : "no results"}`);
       const links = document.createElement("ul");
       for (const { title, url } of step.sources || []) {
         const li = document.createElement("li");
