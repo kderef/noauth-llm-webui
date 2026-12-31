@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 // defaultAPIKey is the key from README.md; overridable via RADIANCE_API_KEY.
@@ -118,11 +119,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// The client sends only the newest user message(s); stored history is injected
 	// server-side so upstream always sees the full thread.
 	var history []message
+	isNewConv := false
 	if persist {
 		if conv, ok := st.load(cid, convID); ok {
 			for _, m := range conv.Messages {
 				history = append(history, message{Role: m.Role, Content: m.Content})
 			}
+		} else {
+			isNewConv = true // first turn of a fresh thread
 		}
 	}
 	upstreamMsgs := make([]message, 0, len(history)+len(req.Messages))
@@ -236,6 +240,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		// Runs even after an aborted stream so partial turns are not lost.
 		if _, err := st.appendTurn(cid, convID, req.Model, req.Messages, reply.String()); err != nil {
 			log.Printf("/api/chat: persist turn: %v", err)
+		} else if isNewConv {
+			// Title refresh happens in the background so it never delays "done";
+			// the UI already shows the derived title and picks up the model's
+			// version on its next sidebar load.
+			go generateTitle(st, baseURL, apiKey, cid, convID, req.Model, firstUserText(req.Messages), reply.String())
 		}
 	}
 
@@ -243,6 +252,103 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// its conversation list on "done" always sees the new title/messages.
 	fmt.Fprintf(w, "event: done\ndata: {}\n\n")
 	flusher.Flush()
+}
+
+func firstUserText(msgs []message) string {
+	for _, m := range msgs {
+		if m.Role == "user" {
+			return contentToString(m.Content)
+		}
+	}
+	return ""
+}
+
+// truncateRunes clips s to at most n runes without splitting a character.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}
+
+// generateTitle asks the model to summarize the first exchange into a short
+// sidebar title and rewrites the conversation's Title field. Runs in its own
+// goroutine with its own context: it must survive the chat handler returning,
+// and a failure only leaves the derived (first-message) title in place.
+func generateTitle(st *store, baseURL, apiKey, clientID, convID, model, userText, assistantReply string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	prompt := "Summarize the following conversation as a short title (max 6 words, no quotes or punctuation at the ends). Reply with only the title.\n\n"
+	prompt += "User: " + truncateRunes(userText, 1000)
+	if reply := strings.TrimSpace(assistantReply); reply != "" {
+		prompt += "\nAssistant: " + truncateRunes(reply, 500)
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"model":    model,
+		"messages": []message{{Role: "user", Content: prompt}},
+	})
+	if err != nil {
+		log.Printf("title %s: marshal: %v", convID, err)
+		return
+	}
+
+	url := baseURL + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		log.Printf("title %s: request: %v", convID, err)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		log.Printf("title %s: upstream error: %v", convID, err)
+		return
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("title %s: upstream returned %d", convID, resp.StatusCode)
+		return
+	}
+
+	var result struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || len(result.Choices) == 0 {
+		log.Printf("title %s: bad upstream response: %v", convID, err)
+		return
+	}
+
+	title := strings.TrimSpace(strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(result.Choices[0].Message.Content))
+	title = strings.Trim(title, `"'`)
+	if r := []rune(title); len(r) > 60 {
+		title = string(r[:57]) + "..."
+	}
+	if title == "" {
+		return
+	}
+
+	conv, ok := st.load(clientID, convID)
+	if !ok {
+		log.Printf("title %s: conversation not found", convID)
+		return
+	}
+	conv.Title = title
+	if err := st.save(clientID, conv); err != nil {
+		log.Printf("title %s: save: %v", convID, err)
+	} else {
+		log.Printf("title %s: set to %q", convID, title)
+	}
 }
 
 // Attachments are folded into the last user message:

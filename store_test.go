@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -17,17 +18,34 @@ const (
 )
 
 // fakeUpstream records every request payload and replies with a tiny SSE stream.
+// Background title-generation requests (non-streaming, "Summarize…" prompt) are
+// answered with a fixed JSON title instead of being recorded.
 func fakeUpstream(t *testing.T, payloads chan<- map[string]any) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
 		json.NewDecoder(r.Body).Decode(&payload)
+		if isTitleRequest(payload) {
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"Model Title"}}]}`)
+			return
+		}
 		payloads <- payload
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"reply text"}}]}`+"\n\n")
 		fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`+"\n\n")
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
+}
+
+// isTitleRequest reports whether an upstream payload is a generateTitle prompt.
+func isTitleRequest(payload map[string]any) bool {
+	msgs, _ := payload["messages"].([]any)
+	if len(msgs) == 0 {
+		return false
+	}
+	first, _ := msgs[0].(map[string]any)
+	content, _ := first["content"].(string)
+	return strings.HasPrefix(content, "Summarize")
 }
 
 func doChat(t *testing.T, h http.Handler, body, clientID string) *httptest.ResponseRecorder {
@@ -76,11 +94,28 @@ func TestConversationPersistence(t *testing.T) {
 	if conv.Messages[0].Content != "hello world" || conv.Messages[1].Role != "assistant" || conv.Messages[1].Content != "reply text" {
 		t.Errorf("unexpected persisted messages: %+v", conv.Messages)
 	}
-	if conv.Title != "hello world" {
-		t.Errorf("title = %q, want %q (derived from first user message)", conv.Title, "hello world")
-	}
 	if conv.CreatedAt.IsZero() || conv.UpdatedAt.IsZero() {
 		t.Error("timestamps not set")
+	}
+
+	// The background title generator replaces the derived first-message title
+	// with the model's summary once its (non-streaming) request completes.
+	convPath := filepath.Join(dir, testClientID, "conversations", testConvID+".json")
+	var titled bool
+	for i := 0; i < 100 && !titled; i++ {
+		time.Sleep(20 * time.Millisecond)
+		raw, err = os.ReadFile(convPath)
+		if err != nil {
+			t.Fatalf("conversation file disappeared: %v", err)
+		}
+		conv = conversation{}
+		if err := json.Unmarshal(raw, &conv); err != nil {
+			t.Fatalf("decode conversation: %v", err)
+		}
+		titled = conv.Title == "Model Title"
+	}
+	if !titled {
+		t.Errorf("title = %q after polling, want model-generated %q", conv.Title, "Model Title")
 	}
 
 	// Turn 2: upstream must see full stored history + the new message.
@@ -112,7 +147,7 @@ func TestConversationPersistence(t *testing.T) {
 	if err := json.Unmarshal(lw.Body.Bytes(), &listResp); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if len(listResp.Conversations) != 1 || listResp.Conversations[0].ID != testConvID || listResp.Conversations[0].Title != "hello world" {
+	if len(listResp.Conversations) != 1 || listResp.Conversations[0].ID != testConvID || listResp.Conversations[0].Title != "Model Title" {
 		t.Errorf("unexpected list: %+v", listResp.Conversations)
 	}
 
@@ -146,6 +181,19 @@ func TestConversationPersistence(t *testing.T) {
 	mux.ServeHTTP(lw2, lreq)
 	if strings.Contains(lw2.Body.String(), testConvID) {
 		t.Errorf("list after delete still contains conversation: %s", lw2.Body.String())
+	}
+}
+
+func TestDeriveTitle(t *testing.T) {
+	if got := deriveTitle("  how do\nI\tfix this  "); got != "how do I fix this" {
+		t.Errorf("deriveTitle = %q, want collapsed whitespace", got)
+	}
+	if got := deriveTitle(""); got != "New chat" {
+		t.Errorf("deriveTitle(empty) = %q, want New chat", got)
+	}
+	long := strings.Repeat("a", 100)
+	if got := deriveTitle(long); len([]rune(got)) != 60 || !strings.HasSuffix(got, "...") {
+		t.Errorf("deriveTitle(long) = %q, want 57 runes + ellipsis", got)
 	}
 }
 
