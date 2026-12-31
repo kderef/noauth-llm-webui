@@ -541,6 +541,7 @@ async function refreshConversations() {
     const res = await fetch("/api/conversations", { headers: { "X-Client-ID": clientId } });
     if (!res.ok) throw new Error(await apiError(res));
     const data = await res.json();
+    lastConvIds = (data.conversations || []).map((c) => c.id);
     convList.innerHTML = "";
     for (const c of data.conversations || []) {
       // After a turn (or a background title rewrite), the sidebar carries the
@@ -669,10 +670,32 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeSidebar();
 });
 
-loadModels();
-refreshConversations().then(() => {
-  // Restore the last conversation if it still exists server-side; a dangling id
-  // simply gets created on the next send.
+// Restore the previously open conversation once the sidebar list is known.
+// A missing one is not an error: data/<client-id> may have been wiped or the id
+// rotated, so we clear the stale pointer and start a fresh empty chat silently
+// instead of showing a "not found" banner on every page load. Real fetch
+// failures (server down) still surface via loadConversation / the throw here.
+async function restoreLastConversation(ids) {
   const last = localStorage.getItem("last_conv_id");
-  if (last) loadConversation(last);
+  if (!last) return;
+  if (ids.includes(last)) {
+    await loadConversation(last);
+    return; // success; any fetch error is reported inside loadConversation
+  }
+  localStorage.removeItem("last_conv_id");
+  const res = await fetch("/api/conversations", { method: "POST", headers: { "X-Client-ID": clientId } });
+  if (!res.ok) throw new Error(await apiError(res));
+  convId = (await res.json()).id;
+  localStorage.setItem("last_conv_id", convId);
+}
+
+loadModels();
+let lastConvIds = [];
+refreshConversations().then(async () => {
+  try {
+    await restoreLastConversation(lastConvIds);
+    setActiveConv(); // highlight the restored (or freshly created) chat in the sidebar
+  } catch (e) {
+    appendMsg("error", `Could not restore conversation: ${e.message}`);
+  }
 });
