@@ -406,7 +406,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 		if round == maxToolRounds-1 {
 			last := msgs[len(msgs)-1].(map[string]any)
-			last["content"] = done[len(done)-1].Result + lastRoundNote
+			last["content"] = last["content"].(string) + lastRoundNote
 		}
 		upstreamMsgs = append(upstreamMsgs, msgs...)
 	}

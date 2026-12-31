@@ -64,6 +64,13 @@ Facts, tested on `qwen4-radiance`:
 - **Live status:** `setActivity()` in `streamReply` moves the dots between the thinking and search blocks; `createSearchBlock()` renders both live and stored steps.
 - **Engines:** the compose file adds `duckduckgo web` and `yahoo` to SearXNG's two defaults. When tried, `google` returned links without a host, and `brave`, `qwant`, `yep` and `bing` returned nothing.
 
+## Layout of answers
+
+- Answers with several rows (departures, journeys, forecasts, prices) should be a markdown table, by the user's wish; single facts stay a sentence. `searchPrompt` says so in general, and `layoutNotes` (`tools.go`) add it per tool to the end of successful results, where it also works with Search off (no system prompt).
+- `toolMessages()` adds the notes for upstream only: they are never stored or shown. A new tool that returns several rows needs an entry.
+- Tested on `qwen4-35B-uncensored`, thinking `none` and `low`: a table in 14 of 14 answers with several rows, none in 10 of 10 single facts and haikus. Once a "will it rain now" answer added a short list of the next hours.
+- Radiance refused more than 5 requests at once with a 429 (seen 2026-12-31), so keep parallel tests below that.
+
 ## Calculator
 
 - `calculate` (`calc.go`) is offered in **every** turn, also with Search off (`tool_choice: "auto"`, no system prompt) and after `answer_directly`. So every chat request now carries `tools`.

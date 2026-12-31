@@ -199,3 +199,20 @@ func TestBlockedSearchIsNotNoResults(t *testing.T) {
 		t.Errorf("result = %q, err = %v", result, err)
 	}
 }
+
+func TestLayoutNotes(t *testing.T) {
+	content := func(s toolStep) string {
+		return toolMessages([]toolStep{s})[1].(map[string]any)["content"].(string)
+	}
+	for _, name := range []string{transitToolName, weatherToolName, calcToolName, dateToolName} {
+		if got := content(toolStep{Name: name, Result: "rows"}); !strings.HasPrefix(got, "rows\n") || !strings.Contains(got, "markdown table") {
+			t.Errorf("%s: %q", name, got)
+		}
+		if got := content(toolStep{Name: name, Result: "Error: no", Failed: true}); got != "Error: no" {
+			t.Errorf("%s failed: %q", name, got)
+		}
+	}
+	if got := content(toolStep{Name: fetchToolName, Result: "page"}); got != "page" {
+		t.Errorf("fetch_url: %q", got)
+	}
+}
