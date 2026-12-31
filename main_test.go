@@ -89,6 +89,9 @@ func TestChatStreamsNormalizedEvents(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); ct != "text/event-stream" {
 		t.Errorf("content-type = %q, want text/event-stream", ct)
 	}
+	if got := w.Header().Get("X-Accel-Buffering"); got != "no" {
+		t.Errorf("X-Accel-Buffering = %q, want no", got)
+	}
 
 	out := w.Body.String()
 	if !strings.Contains(out, `"content":"hi there"`) {

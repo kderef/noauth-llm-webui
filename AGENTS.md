@@ -232,7 +232,8 @@ The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so t
 - [x] `keepawake/`: a service on the PC that blocks suspend while Radiance answers and for 15 minutes after. Installed on 2026-12-31 (`./keepawake/install.sh`, also for updates).
 - [x] `wake.go`: sending a message wakes the PC. Tested with containers and a stand-in for the PC; **not yet on the NAS or with the real PC**, which needs `nas/deploy.sh`.
 - [x] The app runs on the NAS as a Container Manager project, over HTTP (2026-12-31); chats are saved.
-- [ ] HTTPS there: prepared on port 8443, because DSM has 80 and 443, and the DNS record already points to the NAS. Caddy isn't running there yet; the first `nas/deploy.sh` should start it. A new port means new client ids, so empty chat lists.
+- [x] Caddy runs there on 8443 with a valid certificate (2026-12-31).
+- [ ] An address without a port, through DSM's reverse proxy (chosen by the user): 443 to `localhost:6969`, 80 to Caddy on 8080, which redirects to HTTPS. Caddy keeps renewing the certificate, but DSM needs its own copy, imported by hand for now (the first one ends 2027-03-31). Replies carry `X-Accel-Buffering: no`, or DSM's nginx could hold them back. A new port means new client ids, so empty chat lists.
 
 Facts:
 

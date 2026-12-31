@@ -300,6 +300,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			streaming = true
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Accel-Buffering", "no") // or nginx, such as DSM's reverse proxy, holds replies back
 			w.WriteHeader(http.StatusOK)
 		}
 	}
