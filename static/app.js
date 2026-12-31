@@ -21,6 +21,7 @@ const convList = document.getElementById("convList");
 const offlineNotice = document.getElementById("offlineNotice");
 const newChatBtn = document.getElementById("newChat");
 const menuBtn = document.getElementById("menuBtn");
+const headerTitle = document.getElementById("headerTitle");
 
 let controller = null;
 // pending uploads: attachment_id -> {name, is_text}
@@ -529,6 +530,12 @@ async function apiError(res) {
   return `HTTP ${res.status}`;
 }
 
+// Shows the active conversation's title in the header (falls back to the app
+// name until the first turn derives one).
+function setHeaderTitle(title) {
+  headerTitle.textContent = title || "Simple LLM Interface";
+}
+
 async function refreshConversations() {
   try {
     const res = await fetch("/api/conversations", { headers: { "X-Client-ID": clientId } });
@@ -536,6 +543,9 @@ async function refreshConversations() {
     const data = await res.json();
     convList.innerHTML = "";
     for (const c of data.conversations || []) {
+      // After a turn (or a background title rewrite), the sidebar carries the
+      // freshest title; sync the header if we're viewing that conversation.
+      if (c.id === convId && c.title) setHeaderTitle(c.title);
       const item = document.createElement("div");
       item.className = "conv-item";
       item.dataset.id = c.id;
@@ -568,6 +578,7 @@ async function loadConversation(id) {
     const conv = await res.json();
     convId = conv.id;
     localStorage.setItem("last_conv_id", convId);
+    setHeaderTitle(conv.title); // derived first-message title; background rewrite syncs after the poll
     log.innerHTML = "";
     for (const m of conv.messages || []) {
       appendMsg(m.role, String(m.content ?? ""), m.reasoning ? String(m.reasoning) : undefined);
@@ -594,6 +605,7 @@ async function watchForTitle(id) {
       const conv = await res.json();
       if (conv.title && conv.title !== prev) {
         refreshConversations();
+        setHeaderTitle(conv.title); // background title rewrite just landed
         return;
       }
     } catch {
@@ -606,8 +618,8 @@ async function deleteConversation(id) {
 
   try {
     // first check if the conversation to delete is empty
-    const conv = await fetch(`/api/conversations/${id}`, { method: "GET", headers: { "X-Client-ID": clientId } });
-    const convJson = await conv.json();
+    const convRes = await fetch(`/api/conversations/${id}`, { method: "GET", headers: { "X-Client-ID": clientId } });
+    const convJson = await convRes.json();
     if ((convJson["messages"] || []).length > 0) { // check if messages is not empty
       if (!confirm("Delete this conversation?")) return;
     }
@@ -617,7 +629,8 @@ async function deleteConversation(id) {
     if (!res.ok && res.status !== 204) throw new Error(await apiError(res));
     if (id === convId) {
       log.innerHTML = "";
-      convId = uuid(); // deleted the open chat; next message creates a fresh one
+      setHeaderTitle(""); // deleted the open chat: back to the app name
+      convId = uuid(); // next message creates a fresh one
     }
     refreshConversations();
   } catch (e) {
@@ -627,6 +640,7 @@ async function deleteConversation(id) {
 
 async function startNewChat() {
   log.innerHTML = "";
+  setHeaderTitle(""); // new thread starts untitled
   try {
     // Persist an empty conversation up front so it appears in the sidebar
     // (and survives a reload) before the first message is sent.
