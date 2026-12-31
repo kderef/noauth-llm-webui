@@ -389,6 +389,7 @@ const toolLabels = {
   calculate: { arg: "expression", running: "Calculating", done: "Calculated", failed: "calculation failed" },
   date_calculator: { arg: "date", running: "Working out", done: "Worked out", failed: "could not be worked out" },
   get_weather: { arg: "place", running: "Checking the weather for", done: "Checked the weather for", failed: "no weather found" },
+  get_public_transport: { arg: "to", running: "Checking public transport", done: "Checked public transport", failed: "no public transport found" },
 };
 
 // Collapsed block listing a reply's tool calls and the pages they found. Used
@@ -406,13 +407,18 @@ function createSearchBlock() {
   const labelsOf = (step) => toolLabels[step.name] || toolLabels.web_search;
   const subjectOf = (step) => {
     let value;
+    let args = {};
     try {
-      value = JSON.parse(step.arguments)[labelsOf(step).arg];
+      args = JSON.parse(step.arguments);
+      value = args[labelsOf(step).arg];
     } catch { /* cut-off arguments */ }
     if (step.name === "fetch_url") return value ? String(value).replace(/^https?:\/\//, "") : "a page";
     if (step.name === "calculate") return value ? String(value) : "a result";
     if (step.name === "date_calculator") return "a date"; // the result says which
     if (step.name === "get_weather") return value ? String(value) : "home";
+    if (step.name === "get_public_transport") {
+      return `from ${!args.from || args.from === "unknown" ? "home" : args.from}` + (value ? ` to ${value}` : "");
+    }
     return value ? `“${value}”` : "the web";
   };
 
@@ -444,6 +450,7 @@ function createSearchBlock() {
       if (all.some((s) => s.name === "web_search")) label = "Web search failed ";
       else if (all.some((s) => s.name === "fetch_url")) label = "Page could not be read ";
       else if (all.some((s) => s.name === "get_weather")) label = "Weather check failed ";
+      else if (all.some((s) => s.name === "get_public_transport")) label = "Public transport check failed ";
       else label = all.some((s) => s.name === "calculate") ? "Calculation failed " : "Date could not be worked out ";
     } else {
       label = `${summarize(all.filter((s) => !s.failed))} `;

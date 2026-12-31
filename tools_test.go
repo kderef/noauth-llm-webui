@@ -86,7 +86,7 @@ func TestWebSearchLoop(t *testing.T) {
 		t.Errorf("queries = %q", got)
 	}
 	p := seen()
-	if len(p) != 2 || len(p[0]["tools"].([]any)) != 6 || len(p[1]["tools"].([]any)) != 5 || p[1]["tool_choice"] != "auto" {
+	if len(p) != 2 || len(p[0]["tools"].([]any)) != 7 || len(p[1]["tools"].([]any)) != 6 || p[1]["tool_choice"] != "auto" {
 		t.Fatalf("upstream calls = %v", p)
 	}
 	if got, want := roles(p[1]), "system user assistant user assistant user assistant tool tool"; got != want {

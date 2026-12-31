@@ -58,6 +58,11 @@ If results dry up, update as shown above: search sites change often.
 ### Weather
 Ask about the weather now or in the next 10 days. Set `WEATHER_HOME` in `.env` to your town (for example `Utrecht, NL`), so that "will it rain tomorrow?" works without naming a place. The data comes from [Open-Meteo](https://open-meteo.com/), which needs no account and only gets the place asked about. Like web search, it is off when the Search button is off.
 
+### Public transport
+Ask how to get somewhere, when the next bus leaves, or whether your train is late. This covers trains, buses, trams, metros and ferries in the Netherlands and much of Europe, with platforms, live delays and disruption notices where the companies share them. Fares are not included. Set `TRANSIT_HOME` in `.env` to your usual stop or station (for example `Utrecht Centraal`), so that you needn't name a starting point; otherwise the model asks for one. Like web search, it is off when the Search button is off.
+
+The data comes from [Transitous](https://transitous.org/), a free community service, and [its sources](https://transitous.org/sources/). It gets the places and times you ask about, and the address of this project as contact. It allows only open-source, non-commercial use: if you publish a changed version, put your own project's address in `transitUserAgent` (`transit.go`).
+
 ### Calculator
 The model uses a built-in calculator for sums, so amounts and percentages don't depend on its own arithmetic. It always works, also with Search off. Open the "Calculated" line above a reply to see what was worked out.
 
@@ -77,6 +82,7 @@ The ring beside the Send button (on phones: in the top bar) shows how much of th
 - [x] Calculator
 - [x] Weather
 - [x] Dates
+- [x] Public transport
 - [x] PDF uploads
 - [ ] Reading PDFs from links
 - [x] Shows how full the model's context is

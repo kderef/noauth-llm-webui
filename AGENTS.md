@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator, the weather tool and the date tool are complete. M6 is half done: attached PDFs work. **Next: PDF links in `fetch_url`**, below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator, the weather, date and public transport tools are complete. M6 is half done: attached PDFs work. **Next: PDF links in `fetch_url`**, below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -93,6 +93,17 @@ Facts, tested on `qwen4-radiance`:
 - `noteStep` now only accepts `web_search` and `fetch_url`, so results of new tools don't count as seen addresses.
 - Tested on `qwen4-35B-uncensored`, thinking `none` and `low`, Search on and off: right tool in 42 of 42 turns over 12 questions, including sums, haikus, searches and weather. After the changes above, 64 of 64 answers on countdowns and time zones were correct. With Search on and thinking `none` it may still count the days to a date it searched for by itself.
 
+## Public transport
+
+- `get_public_transport` (`transit.go`) uses Transitous (MOTIS API, `/v1/geocode`, `/v6/plan`, `/v6/stoptimes`): no key. Dutch data is OpenOV, with live times. With `to` it plans a journey, without it lists departures. Offered only with Search on.
+- **Its terms:** open source, non-commercial, a User-Agent with name, version and contact (the repo's address, agreed with the user, never their email), a visible link to its sources, and contact them above roughly 720 journey requests a day. So don't load-test it.
+- **`from` is required but may be `unknown`**, unlike the weather's `place`. When it could be left out, the model without thinking made one up in 5 of 12 tries, once trying ten cities. Now it asks in 21 of 24, and makes one up in 3 of 18 without thinking, 0 of 6 with `low`. A station name as an example in the description became its favourite guess, so there is none. `TRANSIT_HOME` (optional) fills it in.
+- **Towns become their main station** (`findSpot`): the service would start with a walk from the centre. "Den Bosch" has to be looked up as "'s-Hertogenbosch". Postcodes don't work.
+- A station's bus stops are separate stops, hence the 250 m radius. The service can't filter by line, so `line` fetches 90 minutes and filters here.
+- The default walk of at most 15 minutes left train-only journeys from an address without results; it is 30 now.
+- Notices are sent for weeks ahead; only those that apply at the time of travel are passed on. They are third-party text.
+- Tested on `qwen4-35B-uncensored`, thinking `none` and `low`: right tool in 20 of 20 over 10 kinds of question, including sums, dates, weather, haikus and searches. With `low` it sometimes works out the date first and asks for the starting point without calling this tool.
+
 ## Code layout
 
 | Path | Role |
@@ -104,12 +115,13 @@ Facts, tested on `qwen4-radiance`:
 | `calc.go` | `calculate`: expression parser and number formatting |
 | `dates.go` | `date_calculator`: reading, moving and comparing dates, time zones |
 | `weather.go` | `get_weather`: finding the place, fetching and wording the forecast |
+| `transit.go` | `get_public_transport`: finding stops, journeys, departures, notices |
 | `files.go` | files sent with messages: storing, serving, and building the message content for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`, `pdf.js` (reads PDFs); vendored PDF.js, marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `transit_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 

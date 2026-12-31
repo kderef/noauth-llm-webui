@@ -158,6 +158,41 @@ var weatherTool = map[string]any{
 	},
 }
 
+const transitToolName = "get_public_transport"
+
+// transitTool goes with web search, like the weather. The starting point is required
+// but may be "unknown": when it could be left out, the model often made one up.
+var transitTool = map[string]any{
+	"type": "function",
+	"function": map[string]any{
+		"name": transitToolName,
+		"description": "Public transport (train, bus, tram, metro, ferry) in the Netherlands and much of Europe, with live delays, platforms and disruptions. " +
+			"With a destination it plans the journey, without one it lists the next departures from a stop.",
+		"parameters": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"from": map[string]any{
+					"type": "string",
+					"description": "Starting point: a stop or station with its town, a town, or a street and town. " +
+						"Must come from the user. If they did not say where they leave from: unknown",
+				},
+				"to": map[string]any{"type": "string", "description": "Destination, written the same way. Leave out for a list of departures"},
+				"time": map[string]any{
+					"type":        "string",
+					"description": "15:00, tomorrow 15:00, friday 15:00 or 2027-03-14 15:00. Left out: now",
+				},
+				"arrive_by": map[string]any{"type": "boolean", "description": "true if time is when the user must be there"},
+				"line":      map[string]any{"type": "string", "description": "Only for departures: one line, for example 8"},
+				"vehicle": map[string]any{
+					"type": "string", "enum": []string{"train", "metro", "tram", "bus", "ferry"},
+					"description": "Only if the user wants just this kind",
+				},
+			},
+			"required": []string{"from"},
+		},
+	},
+}
+
 // directTool is offered next to the other tools in the first round, where the model must
 // pick one. Left to decide freely it often skips the search and makes up an answer,
 // whatever the prompt says. Choosing this is not a step: the user never sees it.
@@ -165,9 +200,9 @@ var directTool = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name": directToolName,
-		"description": "Answer without searching, calculating, working out dates or checking the weather. Only for greetings, writing, code, settled history, " +
+		"description": "Answer without searching, calculating, working out dates, or checking the weather or public transport. Only for greetings, writing, code, settled history, " +
 			"or questions about this conversation. Not for anything that may have changed in the past few years, " +
-			"and never for weather questions, even when no place is named.",
+			"and never for weather or public transport questions, even when no place is named.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{}},
 	},
 }
@@ -194,6 +229,8 @@ func searchPrompt(now time.Time) string {
 		"(who holds an office or title, news, results, prices, versions, products), and whenever the user asks you to search. " +
 		"Usually one or two searches are enough. " +
 		"For the weather use get_weather instead of searching, also when the user names no place. " +
+		"For journeys, departures and delays of trains, buses, trams and metros use get_public_transport instead of searching, " +
+		"also when the user names no starting point. " +
 		"Use fetch_url when the user gives a web address, or when the search snippets don't contain the full answer. " +
 		"If a search or page fails or has nothing useful, say so instead of guessing. " +
 		"Link the pages you relied on as markdown links. " +
@@ -202,7 +239,7 @@ func searchPrompt(now time.Time) string {
 
 // lastRoundNote is added to the final results, for upstream only. With just
 // tool_choice "none" the model writes a raw <tool_call> block as its answer.
-const lastRoundNote = "\n\n(Tool limit reached: no more searches, pages, weather, dates or calculations in this reply. " +
+const lastRoundNote = "\n\n(Tool limit reached: no more searches, pages, weather, public transport, dates or calculations in this reply. " +
 	"Answer the user now from the results so far, and say what you could not confirm.)"
 
 // toolMessages turns finished steps into the upstream format: per round, one
@@ -271,6 +308,7 @@ func runTool(ctx context.Context, pages *pageReader, call toolCall) (result stri
 		Place      string `json:"place"`
 		Country    string `json:"country"`
 		dateArgs
+		transitArgs
 	}
 	bad := json.Unmarshal([]byte(call.Arguments), &args) != nil
 	switch call.Name {
@@ -301,6 +339,11 @@ func runTool(ctx context.Context, pages *pageReader, call toolCall) (result stri
 			return "", nil, errors.New("get_weather needs a place")
 		}
 		return weather(ctx, args.Place, args.Country)
+	case transitToolName:
+		if bad {
+			return "", nil, errors.New("get_public_transport takes text arguments, and true or false for arrive_by")
+		}
+		return publicTransport(ctx, args.transitArgs, time.Now())
 	}
 	return "", nil, fmt.Errorf("unknown tool %q", call.Name)
 }
