@@ -6,23 +6,29 @@
 <title>Simple LLM Interface</title>
 <link rel="stylesheet" href="/vendor/atom-one-dark.min.css">
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --bg: #0e1013; --panel: #16191e; --border: #262b33; --fg: #e6e8ec; --muted: #8b93a1; --accent: #4f7cff; }
   * { box-sizing: border-box; }
-  body { font-family: system-ui, sans-serif; background: #111; color: #ddd; margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: row; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
-  header { padding: 0.75rem 1rem; border-bottom: 1px solid #333; display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
-  h1 { font-size: 1rem; margin: 0; margin-right: auto; }
-  select, button { background: #222; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 0.35rem 0.6rem; font-size: 0.9rem; cursor: pointer; }
-  main { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
-  .msg { max-width: 46rem; word-wrap: break-word; padding: 0.6rem 0.9rem; border-radius: 10px; line-height: 1.45; }
-  .msg.user { align-self: flex-end; background: #2a3d55; white-space: pre-wrap; }
-  .msg.assistant { align-self: flex-start; background: #222; min-width: 3rem; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: row; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+
+  header { padding: 0.6rem 1rem; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 0.95rem; font-weight: 600; margin: 0; margin-right: auto; letter-spacing: 0.01em; }
+
+  select, button { background: var(--panel); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 0.35rem 0.6rem; font-size: 0.875rem; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+  select:hover, button:hover { border-color: #3a4250; }
+  select:focus-visible, button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+  main { flex: 1; overflow-y: auto; padding: 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; }
+  .msg { max-width: 46rem; word-wrap: break-word; padding: 0.65rem 1rem; border-radius: 14px; line-height: 1.5; font-size: 0.925rem; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: #fff; white-space: pre-wrap; border-bottom-right-radius: 4px; }
+  .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); min-width: 3rem; border-bottom-left-radius: 4px; }
   .msg.error { align-self: center; color: #f88; background: none; font-size: 0.9rem; }
-  details.reasoning { max-width: 46rem; align-self: flex-start; color: #999; font-size: 0.85rem; margin-bottom: -0.25rem; }
+
+  details.reasoning { max-width: 46rem; align-self: flex-start; color: var(--muted); font-size: 0.85rem; margin-bottom: -0.25rem; }
   details.reasoning summary { cursor: pointer; user-select: none; }
-  details.reasoning p { white-space: pre-wrap; margin: 0.35rem 0; padding-left: 1rem; border-left: 2px solid #444; }
+  details.reasoning p { white-space: pre-wrap; margin: 0.35rem 0; padding-left: 1rem; border-left: 2px solid var(--border); }
 
   /* loading indicator shown while waiting for the first response token */
-  .loading-indicator { display: inline-flex; align-items: center; gap: 0.35rem; color: #888; }
+  .loading-indicator { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--muted); }
   .loading-indicator .dots { display: inline-flex; gap: 3px; }
   .loading-indicator .dots span { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: dot-pulse 1.2s ease-in-out infinite; }
   .loading-indicator .dots span:nth-child(2) { animation-delay: 0.2s; }
@@ -38,33 +44,41 @@
   /* markdown content */
   .msg > :first-child { margin-top: 0; }
   .msg > :last-child { margin-bottom: 0; }
-  .msg pre { background: #2d2d2d; border-radius: 6px; padding: 0.6rem; overflow-x: auto; position: relative; margin: 0.5rem 0; }
+  .msg pre { background: #1c2027; border-radius: 8px; padding: 0.6rem; overflow-x: auto; position: relative; margin: 0.5rem 0; }
   .msg code { font-family: ui-monospace, monospace; font-size: 0.9em; }
-  .msg :not(pre) > code { background: #2d2d2d; padding: 0.1rem 0.3rem; border-radius: 3px; }
-  .msg a { color: #8cf; }
-  .msg blockquote { border-left: 3px solid #555; margin: 0.5rem 0; padding-left: 1rem; color: #aaa; }
+  .msg :not(pre) > code { background: #1c2027; padding: 0.1rem 0.3rem; border-radius: 4px; }
+  .msg a { color: #8ab4ff; }
+  .msg blockquote { border-left: 3px solid var(--border); margin: 0.5rem 0; padding-left: 1rem; color: var(--muted); }
   .msg table { border-collapse: collapse; margin: 0.5rem 0; }
-  .msg th, .msg td { border: 1px solid #444; padding: 0.3rem 0.6rem; }
+  .msg th, .msg td { border: 1px solid var(--border); padding: 0.3rem 0.6rem; }
 
   /* code block copy button + language label */
-  .code-header { display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; color: #999; margin-bottom: -0.4rem; padding: 0 0.2rem; }
-  .copy-btn { background: none; border: none; color: #999; cursor: pointer; font-size: 0.75rem; padding: 0.15rem 0.35rem; }
-  .copy-btn:hover { color: #ddd; }
+  .code-header { display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; color: var(--muted); margin-bottom: -0.4rem; padding: 0 0.2rem; }
+  .copy-btn { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 0.75rem; padding: 0.15rem 0.35rem; }
+  .copy-btn:hover { color: var(--fg); }
 
-  form { display: flex; gap: 0.5rem; padding: 0.75rem 1rem; border-top: 1px solid #333; align-items: center; }
-  textarea { flex: 1; background: #222; color: #ddd; border: 1px solid #444; border-radius: 8px; padding: 0.6rem; font-size: 16px; resize: none; min-height: 2.5rem; max-height: 10rem; }
-  .attach-row { display: flex; gap: 0.4rem; flex-wrap: wrap; align-self: center; max-width: 8rem; }
-  .chip { background: #2a3d55; border-radius: 6px; padding: 0.2rem 0.5rem; font-size: 0.75rem; display: flex; gap: 0.3rem; align-items: center; max-width: 8rem; }
+  /* composer */
+  form#composer { display: flex; gap: 0.6rem; padding: 0.75rem 1rem; border-top: 1px solid var(--border); background: var(--panel); align-items: flex-end; }
+  .plus-btn { width: 2.75rem; height: 2.75rem; border-radius: 50%; padding: 0; display: flex; align-items: center; justify-content: center; font-size: 1.6rem; line-height: 1; flex-shrink: 0; }
+  .plus-btn:hover { background: #20242b; }
+  .input-wrap { flex: 1; display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
+  textarea { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 12px; padding: 0.65rem 0.85rem; font-size: 16px; resize: none; min-height: 2.75rem; max-height: 10rem; line-height: 1.4; }
+  #effort { height: 2.75rem; border-radius: 12px; flex-shrink: 0; }
+  .send-btn { width: 2.75rem; height: 2.75rem; border-radius: 12px; padding: 0; display: flex; align-items: center; justify-content: center; background: var(--accent); border-color: var(--accent); color: #fff; flex-shrink: 0; }
+  .send-btn:hover { background: #3d6af0; border-color: #3d6af0; }
+  .stop-btn { height: 2.75rem; border-radius: 12px; padding: 0 0.9rem; flex-shrink: 0; }
+  .attach-row { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+  .chip { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 0.2rem 0.5rem; font-size: 0.75rem; display: flex; gap: 0.3rem; align-items: center; max-width: 10rem; }
   .chip .x { cursor: pointer; color: #f88; font-weight: bold; background: none; border: none; padding: 0 0.2rem; font-size: 0.9rem; }
 
   /* sidebar */
-  #sidebar { width: 15rem; flex-shrink: 0; border-right: 1px solid #333; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; overflow-y: auto; }
-  #newChat { width: 100%; text-align: left; }
-  .conv-item { display: flex; align-items: center; gap: 0.4rem; padding: 0.4rem 0.5rem; border-radius: 6px; cursor: pointer; font-size: 0.85rem; color: #ccc; }
-  .conv-item:hover { background: #222; }
-  .conv-item.active { background: #2a3d55; color: #fff; }
+  #sidebar { width: 16rem; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; overflow-y: auto; }
+  #newChat { width: 100%; text-align: left; border-radius: 10px; padding: 0.5rem 0.75rem; }
+  .conv-item { display: flex; align-items: center; gap: 0.4rem; padding: 0.45rem 0.6rem; border-radius: 10px; cursor: pointer; font-size: 0.85rem; color: #c6cad2; }
+  .conv-item:hover { background: var(--bg); }
+  .conv-item.active { background: rgba(79, 124, 255, 0.15); color: #fff; }
   .conv-item .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .conv-item .del { background: none; border: none; color: #888; cursor: pointer; font-size: 0.95rem; padding: 0 0.2rem; line-height: 1; }
+  .conv-item .del { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 0.95rem; padding: 0 0.2rem; line-height: 1; }
   .conv-item .del:hover { color: #f88; }
   #chatCol { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   #menuBtn { display: none; }
@@ -72,7 +86,7 @@
   /* sidebar becomes an overlay drawer on narrow screens */
   @media (max-width: 768px) {
     #menuBtn { display: block; }
-    #sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 10; background: #111; transform: translateX(-100%); transition: transform 0.2s ease; padding-top: calc(0.75rem + env(safe-area-inset-top)); }
+    #sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 10; background: var(--panel); transform: translateX(-100%); transition: transform 0.2s ease; padding-top: calc(0.75rem + env(safe-area-inset-top)); }
     body.sidebar-open #sidebar { transform: none; box-shadow: 2px 0 12px rgba(0, 0, 0, 0.5); }
   }
 
@@ -81,40 +95,41 @@
     header { gap: 0.5rem; padding: 0.5rem 0.75rem; }
     h1 { display: none; }
     main { padding: 0.75rem; }
-    form { padding: 0.6rem 0.75rem; }
+    form#composer { padding: 0.6rem 0.75rem; gap: 0.45rem; }
     .msg { max-width: 100%; }
+    #effort { display: none; } /* thinking control hidden on phones to save space */
   }
 </style>
 </head>
 <body>
 <aside id="sidebar">
   <button type="button" id="newChat">＋ New chat</button>
-  <nav id="convList"></nav>
+  <nav id="convList"></nav>nav>
 </aside>
 <div id="chatCol">
 <header>
   <button type="button" id="menuBtn" title="Conversations">☰</button>
-  <h1>Simple LLM Interface</h1>
-  <label for="model">Model</label>
-  <select id="model"></select>
-  <label for="effort">Thinking</label>
-  <select id="effort">
-    <option value="">off</option>
-    <option value="minimal">minimal</option>
-    <option value="low" selected>low</option>
-    <option value="medium">medium</option>
-    <option value="high">high</option>
-    <option value="xhigh">xhigh</option>
-  </select>
+  <h1>Simple LLM Interface</h1>h1>
+  <select id="model" title="Model"></select>
 </header>
 <main id="log"></main>
 <form id="composer">
-  <div class="attach-row" id="attachRow"></div>
-  <button type="button" id="attachBtn" title="Attach file">📎</button>
+  <button type="button" id="attachBtn" class="plus-btn" title="Attach file">+</button>
   <input type="file" id="fileInput" hidden multiple>
-  <textarea id="input" placeholder="Message… (Enter to send, Shift+Enter for newline)" rows="1"></textarea>
-  <button type="submit" id="send">Send</button>
-  <button type="button" id="stop" hidden>Stop</button>
+  <div class="input-wrap">
+    <div class="attach-row" id="attachRow"></div>
+    <textarea id="input" placeholder="Message…" rows="1"></textarea>
+  </div>
+  <select id="effort" title="Thinking effort">
+    <option value="">off</option>
+    <option value="low" selected>low</option>
+    <option value="high">medium</option>
+    <option value="xhigh">high</option>
+  </select>
+  <button type="submit" id="send" class="send-btn" title="Send" aria-label="Send">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+  </button>
+  <button type="button" id="stop" class="stop-btn" hidden>Stop</button>
 </form>
 </div>
 <script src="/vendor/marked.min.js"></script>
