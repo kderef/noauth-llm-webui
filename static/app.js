@@ -614,11 +614,22 @@ async function deleteConversation(id) {
   else refreshConversations();
 }
 
-function startNewChat() {
-  convId = uuid();
-  localStorage.setItem("last_conv_id", convId);
+async function startNewChat() {
   log.innerHTML = "";
-  setActiveConv(); // nothing matches the fresh id — clears any highlight
+  try {
+    // Persist an empty conversation up front so it appears in the sidebar
+    // (and survives a reload) before the first message is sent.
+    const res = await fetch("/api/conversations", { method: "POST", headers: { "X-Client-ID": clientId } });
+    if (!res.ok) throw new Error(await apiError(res));
+    convId = (await res.json()).id;
+  } catch (e) {
+    // Server unreachable/offline: fall back to a local id; it gets created
+    // server-side on the first send.
+    appendMsg("error", `Could not create conversation: ${e.message}`);
+    convId = uuid();
+  }
+  localStorage.setItem("last_conv_id", convId);
+  refreshConversations(); // rebuilds the list (newest-first puts it on top) and highlights it
   closeSidebar();
 }
 

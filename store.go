@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -151,6 +152,32 @@ func (st *store) delete(clientID, convID string) error {
 	return err
 }
 
+// newConvID returns a random UUID-shaped id for a freshly created conversation.
+func newConvID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6], b[8] = (b[6]&0x0f)|0x40, (b[8]&0x3f)|0x80 // UUID v4 version/variant bits
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// create persists an empty conversation up front (the "New chat" button) so the
+// sidebar can list and select it immediately. Title stays empty until the first
+// turn derives one.
+func (st *store) create(clientID string) (*conversation, error) {
+	id, err := newConvID()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	conv := &conversation{ID: id, CreatedAt: now, UpdatedAt: now, Messages: []message{}}
+	if err := st.save(clientID, conv); err != nil {
+		return nil, err
+	}
+	return conv, nil
+}
+
 // appendTurn loads (or creates) the conversation, appends the user messages and
 // the assistant reply, and re-saves. Titles are derived from the first user
 // message. Returns the saved conversation id.
@@ -242,6 +269,22 @@ func (st *store) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"conversations": metas})
+}
+
+func (st *store) handleCreate(w http.ResponseWriter, r *http.Request) {
+	cid := clientID(r)
+	if cid == "" {
+		http.Error(w, `{"error":"valid X-Client-ID header required"}`, http.StatusBadRequest)
+		return
+	}
+	conv, err := st.create(cid)
+	if err != nil {
+		log.Printf("/api/conversations: create error: %v", err)
+		http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	writeJSON(w, conv)
 }
 
 func (st *store) handleGet(w http.ResponseWriter, r *http.Request) {

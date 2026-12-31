@@ -125,6 +125,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			for _, m := range conv.Messages {
 				history = append(history, message{Role: m.Role, Content: m.Content})
 			}
+			// A record pre-created by the "New chat" button exists but has no
+			// messages yet — its first turn still counts as new.
+			isNewConv = len(conv.Messages) == 0
 		} else {
 			isNewConv = true // first turn of a fresh thread
 		}

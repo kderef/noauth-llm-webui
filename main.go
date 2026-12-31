@@ -35,6 +35,7 @@ func newMux() http.Handler {
 		handleChat(w, r, st, envOr("RADIANCE_BASE_URL", "http://localhost:8000/v1"), os.Getenv("RADIANCE_API_KEY"))
 	})
 	mux.HandleFunc("GET /api/conversations", st.handleList)
+	mux.HandleFunc("POST /api/conversations", st.handleCreate)
 	mux.HandleFunc("GET /api/conversations/{id}", st.handleGet)
 	mux.HandleFunc("DELETE /api/conversations/{id}", st.handleDelete)
 

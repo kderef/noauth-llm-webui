@@ -234,6 +234,106 @@ func TestChatEmitsTitlePendingOnNewConversation(t *testing.T) {
 	}
 }
 
+// The "New chat" button creates an empty conversation immediately so it appears
+// in the sidebar before any message is sent; its first turn still behaves like a
+// brand-new conversation (title_pending + background title generation).
+func TestCreateConversationEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+
+	payloads := make(chan map[string]any, 8)
+	srv := fakeUpstream(t, payloads)
+	defer srv.Close()
+	t.Setenv("RADIANCE_BASE_URL", srv.URL+"/v1")
+
+	mux := newMux()
+
+	// Without a client id the create is rejected.
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("missing X-Client-ID: status = %d, want 400", w.Code)
+	}
+
+	// Create a conversation via the endpoint.
+	req = httptest.NewRequest(http.MethodPost, "/api/conversations", nil)
+	req.Header.Set("X-Client-ID", testClientID)
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create status = %d (body %q)", w.Code, w.Body.String())
+	}
+
+	var conv conversation
+	if err := json.Unmarshal(w.Body.Bytes(), &conv); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !validID(conv.ID) {
+		t.Errorf("new id %q is not path-safe", conv.ID)
+	}
+	if len(conv.Messages) != 0 {
+		t.Errorf("new conversation has %d messages, want 0", len(conv.Messages))
+	}
+	if conv.Title != "" {
+		t.Errorf("new conversation title = %q, want empty (derived on first turn)", conv.Title)
+	}
+
+	// It shows up in the list right away.
+	reqList := httptest.NewRequest(http.MethodGet, "/api/conversations", nil)
+	reqList.Header.Set("X-Client-ID", testClientID)
+	wList := httptest.NewRecorder()
+	mux.ServeHTTP(wList, reqList)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("list status = %d (body %q)", wList.Code, wList.Body.String())
+	}
+	var list struct {
+		Conversations []conversationMeta `json:"conversations"`
+	}
+	if err := json.Unmarshal(wList.Body.Bytes(), &list); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(list.Conversations) != 1 || list.Conversations[0].ID != conv.ID {
+		t.Errorf("list = %+v, want one entry with id %q", list.Conversations, conv.ID)
+	}
+
+	// The first turn on the pre-created record still signals title_pending and
+	// appends to it like any fresh conversation.
+	body := fmt.Sprintf(`{"model":"m1","conversation_id":%q,"messages":[{"role":"user","content":"hello world"}]}`, conv.ID)
+	wChat := doChat(t, mux, body, testClientID)
+	if wChat.Code != http.StatusOK {
+		t.Fatalf("chat status = %d (body %q)", wChat.Code, wChat.Body.String())
+	}
+
+	out := wChat.Body.String()
+	metaIdx := strings.Index(out, "event: meta")
+	doneIdx := strings.Index(out, "event: done")
+	if metaIdx < 0 {
+		t.Fatalf("missing meta event in:\n%s", out)
+	}
+	if doneIdx < 0 || metaIdx > doneIdx {
+		t.Errorf("meta must precede done in:\n%s", out)
+	}
+	if !strings.Contains(out[metaIdx:], `"title_pending":true`) {
+		t.Errorf("meta payload missing title_pending in:\n%s", out[metaIdx:])
+	}
+
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/conversations/"+conv.ID, nil)
+	reqGet.Header.Set("X-Client-ID", testClientID)
+	wGet := httptest.NewRecorder()
+	mux.ServeHTTP(wGet, reqGet)
+	if wGet.Code != http.StatusOK {
+		t.Fatalf("get status = %d (body %q)", wGet.Code, wGet.Body.String())
+	}
+	var loaded conversation
+	if err := json.Unmarshal(wGet.Body.Bytes(), &loaded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(loaded.Messages) < 2 {
+		t.Errorf("conversation has %d messages, want user+assistant at least", len(loaded.Messages))
+	}
+}
+
 func TestDeriveTitle(t *testing.T) {
 	if got := deriveTitle("  how do\nI\tfix this  "); got != "how do I fix this" {
 		t.Errorf("deriveTitle = %q, want collapsed whitespace", got)
