@@ -1,12 +1,7 @@
 # Simple LLM Interface
 > A simple LLM web interface like ChatGPT, but without all the hassle
 
-## Techical Details
-- Run a web server on 0.0.0.0:6969
-- Serve a simple chatGPT-style AI interface with inline markdown, thinking options, file uploading, think block support
-- Query the openAI compatible endpoint at http://localhost:8000/v1 with api key REMOVED_API_KEY 
-- No login or authentication
-- Store conversations for individual users by identifying their client in some way
+No login or authentication; LAN-only web server on `0.0.0.0:6969`. Conversations are stored per client, identified client-side. Proxies the Radiance OpenAI-compatible endpoint at http://localhost:8000/v1 with api key REMOVED_API_KEY (server-side only).
 
 ### Project goals
 - [x] Reachable within my network through port 6969
@@ -14,3 +9,4 @@
 - [x] Query the Radiance OpenAI API endpoint at http://localhost:8000/v1
 - [x] Inline markdown, code block, and think block support
 - [x] Mobile browser support
+
