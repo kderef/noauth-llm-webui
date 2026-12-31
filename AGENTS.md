@@ -130,6 +130,7 @@ Facts, tested on `qwen4-radiance`:
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `online.go` | `/api/online`: counts the browsers that have the page open |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
+| `keepawake/` | separate program for the PC with Radiance, not part of the app or its image: see NAS |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`, `pdf.js` (reads PDFs), `docx.js` (reads Word documents); vendored PDF.js, marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
 | `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `transit_test.go`, `files_test.go`, `online_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
@@ -227,8 +228,8 @@ The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so t
 
 - [x] `nas/`: own compose file, SearXNG settings and `build.sh` (arm64 images built on the PC)
 - [x] Wake-on-LAN, set up by the user and tested from a phone app on 2026-12-31. Radiance answered after waking.
-- [ ] **Next:** keep the PC awake during chats. GNOME suspends after 30 minutes without keyboard or mouse and doesn't count network requests. Proposed to the user, not built or agreed in detail: a small service on the PC (not in the app, which moves to the NAS) that holds a sleep inhibitor while Radiance is answering and for 15 minutes after. An open page must not count: it polls `/api/online`, and `/api/models` while the server is offline. Ask before installing anything on the PC.
-- [ ] Wake the PC when a message is sent, not on page load. Wake packets don't leave Docker's bridge network by themselves.
+- [x] `keepawake/`: a service on the PC that blocks suspend while Radiance answers and for 15 minutes after. Built and tried; **not installed yet**: that is `./keepawake/install.sh`, only with the user's OK.
+- [ ] **Next:** wake the PC when a message is sent, not on page load. Wake packets don't leave Docker's bridge network by themselves.
 - [ ] Move over, with HTTPS: DSM uses ports 80 and 443. Same domain and port, or browsers get new client ids and lose their chats.
 
 Facts:
@@ -243,6 +244,15 @@ Facts:
 - Wake-on-LAN is set in NetworkManager (`802-3-ethernet.wake-on-lan magic`), so it survives restarts. The PC uses real suspend (`deep`), from which the network card wakes it.
 - After waking, the containers kept running and the first answer took 7.9 s, nearly all of it loading a cold model. The kernel's `amdgpu ... MODE1 reset` lines appeared on that successful wake too, so they alone don't mean a fault.
 - **Not tested yet:** a sleep of hours (this one was 15 seconds), and a model that was loaded before the sleep: the test question went to a cold one.
+
+### Keep-awake service
+
+- It reads Radiance's `/metrics` (needs the key) every 5 s: running and waiting requests, plus `request_success_total` for replies shorter than that. Requests for `/v1/models` don't change these, so open pages don't count.
+- **`/metrics` only lists the loaded model.** While a model loads it lists no requests at all, and afterwards the counters start from zero, so any change counts as use, not only a higher number.
+- The block is GNOME's own (`gnome-session-inhibit --inhibit suspend`), which gives way when the user suspends by hand. It needs a logged-in GNOME session: at the login screen after a restart nothing blocks suspend.
+- A refused key ends the service and systemd retries after a minute, because Radiance logs every refusal.
+- The key is copied to `~/.config/keepawake.env`: after changing it in `.env`, delete that file and run the installer again. `KEEPAWAKE_HOLD` and `KEEPAWAKE_METRICS_URL` can be set there too.
+- Tested against Radiance with short holds: block appears after an answer, not after a model list, and goes away again. **Not tested:** a real 30 minutes without input, and that GNOME suspends once the block ends.
 
 ## Run / deploy
 

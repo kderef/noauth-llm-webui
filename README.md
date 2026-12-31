@@ -51,6 +51,9 @@ For a NAS with a 64-bit ARM processor and Container Manager, such as the DS223, 
 
 To update, repeat steps 1 and 4 with the new files. The NAS doesn't wake the other computer yet: while that sleeps, the page shows that the AI server is offline.
 
+### Keeping the AI computer awake
+GNOME suspends a computer after a while without keyboard or mouse, also while it is answering someone else. On the computer with the AI server, `./keepawake/install.sh` installs a small service that prevents this during answers and for 15 minutes after. It needs Go and the `API_KEY` in `.env`, but no root. An open page alone doesn't keep the computer awake, and suspending by hand still works. It only works while you are logged in to GNOME (a locked screen is fine). To remove it, see the top of the script.
+
 ### Without Docker
 
 ```sh

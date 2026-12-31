@@ -1,0 +1,232 @@
+// Command keepawake runs on the PC with the AI server and stops GNOME from
+// suspending it while the server is answering, and for a while after.
+//
+// It reads the server's request counters. Pages that are merely open ask for
+// the model list, which those counters leave out, so they don't count.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const pollEvery = 5 * time.Second
+
+var errKey = errors.New("the AI server refused the API key")
+
+// reading is what the server reports at one moment.
+type reading struct {
+	busy     bool               // a request is running or waiting
+	finished map[string]float64 // finished requests, by model and reason
+}
+
+func parseMetrics(r io.Reader) (reading, error) {
+	rd := reading{finished: map[string]float64{}}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		series, value, ok := cutLast(sc.Text())
+		if !ok || strings.HasPrefix(series, "#") {
+			continue
+		}
+		name, _, _ := strings.Cut(series, "{")
+		switch name {
+		case "vllm:num_requests_running", "vllm:num_requests_waiting", "vllm:request_success_total":
+		default:
+			continue
+		}
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return reading{}, fmt.Errorf("unexpected value for %s: %q", name, value)
+		}
+		if name == "vllm:request_success_total" {
+			rd.finished[series] = n
+		} else if n > 0 {
+			rd.busy = true
+		}
+	}
+	return rd, sc.Err()
+}
+
+// cutLast splits a metrics line at its last space: labels may contain spaces.
+func cutLast(line string) (series, value string, ok bool) {
+	i := strings.LastIndexByte(line, ' ')
+	if i < 0 {
+		return "", "", false
+	}
+	return line[:i], line[i+1:], true
+}
+
+// tracker decides from successive readings whether to keep the PC awake.
+type tracker struct {
+	hold     time.Duration
+	last     map[string]float64 // nil until the first reading
+	lastUsed time.Time
+}
+
+// see takes in a reading. Any change in the finished requests counts, not only
+// a higher number: while a model loads the server lists none, and afterwards
+// it counts from zero again, so the same number can come back.
+func (t *tracker) see(rd reading, now time.Time) {
+	if rd.busy || (t.last != nil && !maps.Equal(t.last, rd.finished)) {
+		t.lastUsed = now
+	}
+	t.last = rd.finished
+}
+
+func (t *tracker) awake(now time.Time) bool {
+	return !t.lastUsed.IsZero() && now.Sub(t.lastUsed) < t.hold
+}
+
+func fetch(ctx context.Context, url, key string) (reading, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return reading{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return reading{}, err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		return parseMetrics(res.Body)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return reading{}, errKey
+	}
+	return reading{}, fmt.Errorf("the AI server answered %s", res.Status)
+}
+
+// inhibitor holds GNOME's suspend block through a child process: the block
+// ends with it (systemd also stops the child if this program crashes).
+// Suspending by hand and locking the screen still work.
+type inhibitor struct {
+	command []string
+	stop    context.CancelFunc
+	done    chan struct{}
+}
+
+func (i *inhibitor) held() bool {
+	if i.done == nil {
+		return false
+	}
+	select {
+	case <-i.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (i *inhibitor) set(on bool) error {
+	if on == i.held() {
+		return nil
+	}
+	if !on {
+		i.stop()
+		<-i.done
+		return nil
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, i.command[0], i.command[1:]...)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		stop()
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		if ctx.Err() == nil {
+			log.Printf("the suspend block ended by itself: %v", err)
+		}
+		stop()
+		close(done)
+	}()
+	i.stop, i.done = stop, done
+	return nil
+}
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	log.SetFlags(0) // the journal adds the time
+	key := os.Getenv("API_KEY")
+	if key == "" {
+		log.Fatal("API_KEY is not set")
+	}
+	url := envOr("KEEPAWAKE_METRICS_URL", "http://localhost:8000/metrics")
+	hold, err := time.ParseDuration(envOr("KEEPAWAKE_HOLD", "15m"))
+	if err != nil || hold <= pollEvery {
+		log.Fatalf("KEEPAWAKE_HOLD must be a time over %s, like 15m", pollEvery)
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	track := &tracker{hold: hold}
+	block := &inhibitor{command: []string{"gnome-session-inhibit", "--app-id", "keepawake",
+		"--reason", "The AI server is in use", "--inhibit", "suspend", "--inhibit-only"}}
+	defer block.set(false)
+
+	log.Printf("watching %s, staying awake for %s after each answer", url, hold)
+	tick := time.NewTicker(pollEvery)
+	defer tick.Stop()
+	failing := false
+	for {
+		rd, err := fetch(ctx, url, key)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case errors.Is(err, errKey):
+			// Give up: the server logs every refusal. systemd tries again later.
+			block.set(false)
+			log.Fatal(err)
+		case err != nil:
+			if !failing {
+				log.Printf("can't read the AI server: %v", err)
+			}
+		default:
+			if failing {
+				log.Print("the AI server can be read again")
+			}
+			track.see(rd, time.Now())
+		}
+		failing = err != nil
+
+		if on := track.awake(time.Now()); on != block.held() {
+			if err := block.set(on); err != nil {
+				log.Printf("can't block suspend: %v", err)
+			} else if on {
+				log.Print("in use: suspend blocked")
+			} else {
+				log.Print("no longer in use: suspend allowed")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
