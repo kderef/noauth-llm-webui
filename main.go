@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"time"
 )
 
 //go:embed static
@@ -23,7 +25,7 @@ func main() {
 	}
 }
 
-func newMux() *http.ServeMux {
+func newMux() http.Handler {
 	mux := http.NewServeMux()
 	st := newStore()
 	mux.HandleFunc("GET /healthz", handleHealth)
@@ -41,7 +43,41 @@ func newMux() *http.ServeMux {
 		log.Fatalf("embed: %v", err)
 	}
 	mux.Handle("/", http.FileServerFS(static))
-	return mux
+	return logRequests(mux)
+}
+
+// loggingResponseWriter records the status code for request logging.
+type loggingResponseWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (lrw *loggingResponseWriter) WriteHeader(status int) {
+	lrw.status = status
+	lrw.ResponseWriter.WriteHeader(status)
+}
+
+// Preserve http.Flusher for SSE streaming through the logging wrapper.
+func (lrw *loggingResponseWriter) Flush() {
+	if f, ok := lrw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		lrw := &loggingResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(lrw, r)
+		log.Printf("%s %s %d %s from %s", r.Method, r.URL.Path, lrw.status, time.Since(start).Round(time.Millisecond), remoteIP(r))
+	})
+}
+
+func remoteIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func handleHealth(w http.ResponseWriter, _ *http.Request) {

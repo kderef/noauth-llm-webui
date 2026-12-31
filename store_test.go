@@ -30,14 +30,14 @@ func fakeUpstream(t *testing.T, payloads chan<- map[string]any) *httptest.Server
 	}))
 }
 
-func doChat(t *testing.T, mux *http.ServeMux, body, clientID string) *httptest.ResponseRecorder {
+func doChat(t *testing.T, h http.Handler, body, clientID string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
 	if clientID != "" {
 		req.Header.Set("X-Client-ID", clientID)
 	}
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
+	h.ServeHTTP(w, req)
 	return w
 }
 
