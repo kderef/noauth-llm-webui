@@ -51,7 +51,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 ## Conventions
 
-- BREAK PROBLEMS DOWN INTO SMALLER PROBLEMS, DON'T WORK FOR LONG PERIODS OF TIME WITHOUT REPORTING OR COMMITTING
+- BREAK PROBLEMS DOWN INTO SMALLER PROBLEMS: break work into explicit sub-tasks and STOP AFTER EACH SUB-TASK (report + commit) rather than long unbroken runs
 - gofmt clean; stdlib only; opening braces on same line (Go default style anyway).
 - Before committing: `GOCACHE=/tmp/go-cache go build ./... && GOCACHE=/tmp/go-cache go vet ./... && GOCACHE=/tmp/go-cache go test ./...` and `gofmt -l .` (must be empty).
 - Commit after each completed milestone; never include unrelated changes. Tick the matching `README.md` checkbox when a goal lands.
