@@ -154,7 +154,7 @@ Order suggested to the user: weather (Open-Meteo, no key), then family profiles 
 
 Chosen by the user: own domain, `chat.example.com`, DNS in the registrar's portal (no Caddy plugin for it). Steps: (1) Caddy and certificate, (2) redirect from 6969.
 
-- [x] `caddy` service, only with `COMPOSE_PROFILES=https`. Tested with `tls internal` beside the live app: proxying, redirect from 80, SSE arrives piece by piece. Not yet tested: a real certificate.
+- [x] `caddy` service, only with `COMPOSE_PROFILES=https`. Tested with `tls internal` beside the live app: proxying, redirect from 80, SSE arrives piece by piece. Live since 2026-12-31 with a real certificate; Caddy renews it about a month before it expires.
 - [ ] Redirect 6969 to HTTPS
 - **Chats are not carried over**, by the user's choice: `localStorage` belongs to one origin, so at the HTTPS address every browser starts with a new client id. The old chats stay in `data/`.
 - The certificate check is delegated: `_acme-challenge.chat` is a CNAME to a DuckDNS name (`override_domain`), so the stored token can't change the real domain, which also carries the user's email. deSEC stopped giving out new `dedyn.io` names on 2026-09-21.
