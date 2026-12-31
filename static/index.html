@@ -32,6 +32,13 @@
   #newChat { display: flex; align-items: center; gap: 0.6rem; min-height: 2.5rem; padding: 0 0.75rem; background: var(--raised); font-size: 0.9rem; font-weight: 500; }
   #newChat:hover { background: var(--hover); }
   #convList { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; margin: 0 -0.25rem; padding: 0.25rem; }
+  #convSearch { width: 100%; min-height: var(--tap); padding: 0 0.75rem; background: none; color: inherit; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 0.875rem; }
+  #convSearch::placeholder { color: var(--muted); opacity: 1; }
+  #convList h2 { margin: 0; padding: 0.9rem 0.75rem 0.35rem; font-size: 0.75rem; font-weight: 500; color: var(--muted); }
+  #convList h2:first-child { padding-top: 0; }
+  #convList p { margin: 0; padding: 0 0.75rem; font-size: 0.875rem; color: var(--muted); }
+  .conv-item .dots { display: none; }
+  .conv-item.streaming .dots { display: inline-flex; }
   .conv-item { display: flex; align-items: center; flex-shrink: 0; border-radius: 8px; font-size: 0.875rem; color: var(--muted); }
   .conv-item:hover { background: var(--raised); color: var(--fg); }
   .conv-item.active { background: var(--hover); color: var(--fg); }
@@ -168,6 +175,7 @@
   @media (max-width: 768px), (pointer: coarse) {
     :root { --tap: 2.75rem; }
     #newChat { min-height: 2.75rem; }
+    #convSearch { font-size: 16px; } /* smaller text makes iOS zoom in on focus */
   }
   @media (max-width: 480px) {
     .toolbar { gap: 0; }
@@ -188,6 +196,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
     New chat
   </button>
+  <input type="search" id="convSearch" placeholder="Search chats" aria-label="Search chats by title" autocomplete="off" hidden>
   <nav id="convList" aria-label="Past chats"></nav>
 </aside>
 <div id="chatCol">

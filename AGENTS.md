@@ -15,6 +15,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Change stored conversations only through `store.update()`** (one lock across read, change and write). Separate `load` + `save` loses turns and revives deleted chats.
 - **Streams are per conversation** (`streams` in `app.js`): the user may switch chats mid-reply, so stream code must use its own captured id, never the global `convId`, without checking they match.
 - **Empty-chat greeting is CSS-driven:** it shows when `#log` has no child nodes at all (`:empty`), so never leave whitespace or placeholders in `#log`. `body.booting` hides it until the last chat is restored.
+- **The sidebar DOM is a filtered view:** search hides rows, so ask `findConv(id)` whether a chat exists, never the DOM.
 - **Model warm/cold state goes stale:** `refreshModelStates()` re-reads it after each turn without touching the selection; `loadModels()` also picks a model, so don't use it for a refresh.
 - **ResponseWriter wrappers must forward `Flush()`** or SSE streaming breaks silently (this bit `logRequests` in `newMux()`). Test helpers take `http.Handler`.
 - **Attachments are ephemeral:** `/api/upload` keeps an in-memory map; read on chat send via `getUpload()` and released by `dropUploads()` only once the turn is kept, so a failed send can be retried. Unsent uploads expire after an hour and share a total size cap. No disk persistence yet.

@@ -16,6 +16,7 @@ const attachBtn = document.getElementById("attachBtn");
 const fileInput = document.getElementById("fileInput");
 const attachRow = document.getElementById("attachRow");
 const convList = document.getElementById("convList");
+const convSearch = document.getElementById("convSearch");
 const offlineNotice = document.getElementById("offlineNotice");
 const newChatBtn = document.getElementById("newChat");
 const menuBtn = document.getElementById("menuBtn");
@@ -26,8 +27,9 @@ const headerTitle = document.getElementById("headerTitle");
 const streams = new Map();
 // Prompts whose send failed, by conversation id, to put back in the composer.
 const failedDrafts = new Map();
-// Ids in the sidebar as of the last successful list request.
-let lastConvIds = [];
+// Chats (id, title, updated_at; newest first) as of the last successful list
+// request. The sidebar may show fewer of them while a search is active.
+let conversations = [];
 // Bumped on every navigation so a slow response can't replace a newer choice.
 let navSeq = 0;
 // pending uploads: attachment_id -> {name, is_text}
@@ -330,6 +332,7 @@ function updateComposer() {
   const streaming = streams.has(convId);
   sendBtn.hidden = streaming;
   stopBtn.hidden = !streaming;
+  markConvs();
 }
 
 // Puts a failed prompt and its attachments back in the composer. Anything typed
@@ -524,7 +527,7 @@ async function sendMessage(e) {
     updateComposer();
     refreshModelStates();
     // A chat that isn't in the sidebar can't be reopened, so restore right away.
-    if (convId === id || !lastConvIds.includes(id)) restoreFailedDraft(id);
+    if (convId === id || !findConv(id)) restoreFailedDraft(id);
     // The server persists before it ends the stream, so the list is safe to
     // refresh here. On Stop we hang up first; give it a moment to save.
     if (aborted) await new Promise((r) => setTimeout(r, 400));
@@ -610,9 +613,15 @@ document.addEventListener("keydown", (e) => {
 const TRASH_ICON =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>';
 
-function setActiveConv() {
-  for (const el of convList.children) {
+function findConv(id) {
+  return conversations.find((c) => c.id === id);
+}
+
+// Highlights the open chat and flags the ones whose reply is still streaming.
+function markConvs() {
+  for (const el of convList.querySelectorAll(".conv-item")) {
     const active = el.dataset.id === convId;
+    el.classList.toggle("streaming", streams.has(el.dataset.id));
     el.classList.toggle("active", active);
     el.querySelector(".title").setAttribute("aria-current", String(active));
   }
@@ -632,37 +641,90 @@ function setHeaderTitle(title) {
   headerTitle.textContent = title || "Simple LLM Interface";
 }
 
+// Sidebar heading for a chat, by calendar day in the viewer's time zone.
+function dateGroup(updatedAt) {
+  const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  // Rounded because days are 23 or 25 hours long when the clocks change.
+  const days = Math.round((midnight(new Date()) - midnight(new Date(updatedAt))) / 86400000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days <= 7) return "Previous 7 days";
+  if (days <= 30) return "Previous 30 days";
+  return "Older";
+}
+
+function createConvItem(c) {
+  const item = document.createElement("div");
+  item.className = "conv-item";
+  item.dataset.id = c.id;
+  const title = document.createElement("button");
+  title.type = "button";
+  title.className = "title";
+  title.textContent = c.title || "New chat";
+  title.addEventListener("click", () => loadConversation(c.id));
+  const live = createDots(); // shown only while a reply is streaming
+  live.title = "Replying";
+  live.setAttribute("role", "img");
+  live.setAttribute("aria-label", "Replying");
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "del";
+  del.innerHTML = TRASH_ICON;
+  del.title = "Delete conversation";
+  del.setAttribute("aria-label", `Delete ${title.textContent}`);
+  del.addEventListener("click", () => deleteConversation(c.id));
+  item.append(title, live, del);
+  return item;
+}
+
+// Draws the chats whose title matches the search box, under date headings.
+function renderConvList() {
+  convSearch.hidden = conversations.length === 0;
+  if (convSearch.hidden) convSearch.value = "";
+  const query = convSearch.value.trim().toLowerCase();
+  const nodes = [];
+  let group = null;
+  for (const c of conversations) {
+    if (!(c.title || "New chat").toLowerCase().includes(query)) continue;
+    const name = dateGroup(c.updated_at);
+    if (name !== group) {
+      group = name;
+      const heading = document.createElement("h2");
+      heading.textContent = name;
+      nodes.push(heading);
+    }
+    nodes.push(createConvItem(c));
+  }
+  if (query && !nodes.length) {
+    const none = document.createElement("p");
+    none.textContent = "No chat titles match.";
+    nodes.push(none);
+  }
+  convList.replaceChildren(...nodes);
+  markConvs();
+}
+
+convSearch.addEventListener("input", renderConvList);
+convSearch.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !convSearch.value) return;
+  e.preventDefault();
+  e.stopPropagation(); // first Escape clears the search, the next closes the drawer
+  convSearch.value = "";
+  renderConvList();
+});
+
 // Returns whether the list loaded, so callers can tell "no chats" from "failed".
 async function refreshConversations() {
   try {
     const res = await fetch("/api/conversations", { headers: { "X-Client-ID": clientId } });
     if (!res.ok) throw new Error(await apiError(res));
     const data = await res.json();
-    lastConvIds = (data.conversations || []).map((c) => c.id);
-    convList.innerHTML = "";
-    for (const c of data.conversations || []) {
-      // After a turn (or a background title rewrite), the sidebar carries the
-      // freshest title; sync the header if we're viewing that conversation.
-      if (c.id === convId && c.title) setHeaderTitle(c.title);
-      const item = document.createElement("div");
-      item.className = "conv-item";
-      item.dataset.id = c.id;
-      const title = document.createElement("button");
-      title.type = "button";
-      title.className = "title";
-      title.textContent = c.title || "New chat";
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "del";
-      del.innerHTML = TRASH_ICON;
-      del.title = "Delete conversation";
-      del.setAttribute("aria-label", `Delete ${title.textContent}`);
-      del.addEventListener("click", () => deleteConversation(c.id));
-      title.addEventListener("click", () => loadConversation(c.id));
-      item.append(title, del);
-      convList.appendChild(item);
-    }
-    setActiveConv();
+    conversations = data.conversations || [];
+    // After a turn (or a background title rewrite), the list carries the
+    // freshest title; sync the header if we're viewing that conversation.
+    const open = findConv(convId);
+    if (open?.title) setHeaderTitle(open.title);
+    renderConvList();
     return true;
   } catch (e) {
     appendMsg("error", `Conversation list failed: ${e.message}`);
@@ -697,7 +759,7 @@ async function loadConversation(id, { keepScroll = false } = {}) {
     }
     updateComposer();
     restoreFailedDraft(id);
-    setActiveConv();
+    markConvs();
     closeSidebar();
   } catch (e) {
     appendMsg("error", `Could not load conversation: ${e.message}`);
@@ -708,10 +770,10 @@ async function loadConversation(id, { keepScroll = false } = {}) {
 // meta event), then refreshes the sidebar. The generated title replaces whatever
 // was shown; give up after ~90 s so a stalled upstream can't leave polling forever.
 async function watchForTitle(id) {
-  let prev = convList.querySelector(`[data-id="${id}"] .title`)?.textContent ?? null;
+  const prev = findConv(id)?.title;
   for (let i = 0; i < 45; i++) {
     await new Promise((r) => setTimeout(r, 2000));
-    if (!convList.querySelector(`[data-id="${id}"]`)) return; // user navigated away or deleted it
+    if (!findConv(id)) return; // deleted. Not a DOM check: a search may be hiding the row
     try {
       const res = await fetch(`/api/conversations/${id}`, { headers: { "X-Client-ID": clientId } });
       if (!res.ok) return; // conversation deleted or gone — nothing left to watch
@@ -789,6 +851,7 @@ async function startNewChat() {
   if (error) appendMsg("error", error);
   updateComposer();
   localStorage.setItem("last_conv_id", convId);
+  convSearch.value = ""; // a search would hide the new chat
   refreshConversations(); // rebuilds the list (newest-first puts it on top) and highlights it
   closeSidebar();
 }
@@ -830,8 +893,8 @@ refreshConversations()
     // pointer so the next reload can reopen it.
     if (!listed) return;
     try {
-      await restoreLastConversation(lastConvIds);
-      setActiveConv(); // highlight the restored (or freshly created) chat in the sidebar
+      await restoreLastConversation(conversations.map((c) => c.id));
+      markConvs(); // highlight the restored (or freshly created) chat in the sidebar
     } catch (e) {
       appendMsg("error", `Could not restore conversation: ${e.message}`);
     }
