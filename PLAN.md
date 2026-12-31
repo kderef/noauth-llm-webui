@@ -80,8 +80,8 @@ omits the param when empty/invalid to avoid 400s.
 
 ### Config (env vars, with defaults)
 
-`HOST=0.0.0.0`, `PORT=6969`, `RADIANCE_BASE_URL=http://localhost:8000/v1`,
-`RADIANCE_API_KEY` (required, no default; never commit it), `DATA_DIR=./data`.
+`HOST=0.0.0.0`, `PORT=6969`, `API_BASE_URL=http://localhost:8000/v1`,
+`API_KEY` (required, no default; never commit it), `DATA_DIR=./data`.
 
 ### Security notes
 
@@ -122,7 +122,7 @@ omits the param when empty/invalid to avoid 400s.
 1. ~~**Endpoint reachability unverified**~~ — **resolved (M1):** `http://localhost:8000/v1`
    resolves and serves from this host when unsandboxed; sandbox proxy still can't reach mDNS/loopback,
    so live probes need `unsandboxed: true`. `.local` fallback to `<ip>` remains available via
-   `RADIANCE_BASE_URL` if client devices can't resolve mDNS.
+   `API_BASE_URL` if client devices can't resolve mDNS.
 2. ~~**Thinking-menu semantics**~~ — **resolved (M1):** native `reasoning_effort` + separate
    `reasoning_content` streaming field (see Thinking menu above).
 3. **Vision support confirmed** (M1): all three models report `image: true`, so image uploads as

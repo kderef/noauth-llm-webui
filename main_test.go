@@ -36,10 +36,10 @@ func TestModelsPassthrough(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	os.Setenv("RADIANCE_BASE_URL", srv.URL+"/v1")
-	os.Setenv("RADIANCE_API_KEY", "test-key")
-	defer os.Unsetenv("RADIANCE_BASE_URL")
-	defer os.Unsetenv("RADIANCE_API_KEY")
+	os.Setenv("API_BASE_URL", srv.URL+"/v1")
+	os.Setenv("API_KEY", "test-key")
+	defer os.Unsetenv("API_BASE_URL")
+	defer os.Unsetenv("API_KEY")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/models", nil)
 	w := httptest.NewRecorder()

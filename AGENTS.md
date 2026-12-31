@@ -22,7 +22,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 | Path | Role |
 |---|---|
-| `main.go` | `newMux()` (returns `http.Handler`) builds all routes + request logging; `main()` loads `.env`, checks `RADIANCE_API_KEY`, listens |
+| `main.go` | `newMux()` (returns `http.Handler`) builds all routes + request logging; `main()` loads `.env`, checks `API_KEY`, listens |
 | `chat.go` | `/api/models`, `/api/chat` SSE proxy: delta normalization, effort whitelist, history injection, persistence, auto-title |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
@@ -31,7 +31,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 ## Upstream endpoint — VERIFIED
 
-- `http://localhost:8000/v1`, OpenAI-compatible, Bearer key from the required `RADIANCE_API_KEY` env var (server-side only; never commit it). Radiance v2.13.0, llama.cpp-style.
+- `http://localhost:8000/v1`, OpenAI-compatible, Bearer key from the required `API_KEY` env var (server-side only; never commit it). Radiance v2.13.0, llama.cpp-style.
 - **Models:** `muse15` (cold), `qwen4-radiance` (resident, 65k ctx), `qwen4-iq3r-df2` (cold). Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
 - **Reasoning:** arrives as per-chunk `delta.reasoning_content` (mapped); `delta.reasoning` is a duplicate and ignored. No inline `<think>` tags; no `chat_template_kwargs`.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side, omitted when empty/invalid to avoid 400s.
@@ -40,7 +40,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 ## Sandbox quirks (already hit — don't rediscover)
 
 - **Go build cache is read-only:** prefix Go commands with `GOCACHE=/tmp/go-cache`.
-- **No loopback/network from sandbox:** Radiance and any live bind test need `unsandboxed: true`; otherwise validate handlers in-process. Fallback if client devices can't resolve `.local`: `RADIANCE_BASE_URL=http://<ip>:8000/v1`.
+- **No loopback/network from sandbox:** Radiance and any live bind test need `unsandboxed: true`; otherwise validate handlers in-process. Fallback if client devices can't resolve `.local`: `API_BASE_URL=http://<ip>:8000/v1`.
 - **`pkill -f <pattern>` kills the invoking shell too** (exit 143). For bounded smoke tests use `(timeout N cmd &)`.
 - Don't leave servers running; keep smoke tests bounded with `timeout`. If port 6969 is occupied by a stale `go run .`, smoke test on a spare port (`ss -tlnp | grep :6969` first) — don't kill the user's process.
 
@@ -57,11 +57,11 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 ```sh
 # Option 1: use .env (git-ignored, copy from template)
-cp .env.example .env   # then edit RADIANCE_API_KEY=...
+cp .env.example .env   # then edit API_KEY=...
 go run .
 
 # Option 2: inline env var (takes precedence over .env)
-RADIANCE_API_KEY=... go run .    # http://localhost:6969 , healthz at /healthz
+API_KEY=... go run .    # http://localhost:6969 , healthz at /healthz
 # LAN access (needs root, user runs it):
 sudo firewall-cmd --add-port=6969/tcp --permanent && sudo firewall-cmd --reload
 ```

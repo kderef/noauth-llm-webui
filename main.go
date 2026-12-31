@@ -20,8 +20,8 @@ var staticFS embed.FS
 
 func main() {
 	loadDotEnv(".env")
-	if os.Getenv("RADIANCE_API_KEY") == "" {
-		log.Fatal("RADIANCE_API_KEY is not set; see README.md")
+	if os.Getenv("API_KEY") == "" {
+		log.Fatal("API_KEY is not set; see README.md")
 	}
 
 	host := envOr("HOST", "0.0.0.0")
@@ -41,7 +41,7 @@ func newMux() http.Handler {
 	mux.HandleFunc("GET /api/models", handleModels)
 	mux.HandleFunc("POST /api/upload", handleUpload)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
-		handleChat(w, r, st, envOr("RADIANCE_BASE_URL", "http://localhost:8000/v1"), os.Getenv("RADIANCE_API_KEY"))
+		handleChat(w, r, st, envOr("API_BASE_URL", "http://localhost:8000/v1"), os.Getenv("API_KEY"))
 	})
 	mux.HandleFunc("GET /api/conversations", st.handleList)
 	mux.HandleFunc("POST /api/conversations", st.handleCreate)

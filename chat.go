@@ -46,8 +46,8 @@ func fetchModels(ctx context.Context, baseURL, apiKey string) (int, []byte, erro
 }
 
 func handleModels(w http.ResponseWriter, r *http.Request) {
-	baseURL := envOr("RADIANCE_BASE_URL", "http://localhost:8000/v1")
-	apiKey := os.Getenv("RADIANCE_API_KEY")
+	baseURL := envOr("API_BASE_URL", "http://localhost:8000/v1")
+	apiKey := os.Getenv("API_KEY")
 
 	status, body, err := fetchModels(r.Context(), baseURL, apiKey)
 	if err != nil {

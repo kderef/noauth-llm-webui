@@ -17,7 +17,7 @@ func TestLoadDotEnv(t *testing.T) {
 	contents := "" +
 		"# comment\n" +
 		"\n" +
-		"RADIANCE_API_KEY=secret123\n" +
+		"API_KEY=secret123\n" +
 		"QUOTED='quoted value'\n" +
 		"SPACED = trimmed \n" +
 		"DOTENV_TEST_SET=ignored\n"
@@ -25,12 +25,12 @@ func TestLoadDotEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	os.Unsetenv("RADIANCE_API_KEY")
+	os.Unsetenv("API_KEY")
 	os.Unsetenv("QUOTED")
 	os.Unsetenv("SPACED")
 	os.Setenv("DOTENV_TEST_SET", "real-env-wins")
 	t.Cleanup(func() {
-		os.Unsetenv("RADIANCE_API_KEY")
+		os.Unsetenv("API_KEY")
 		os.Unsetenv("QUOTED")
 		os.Unsetenv("SPACED")
 		os.Unsetenv("DOTENV_TEST_SET")
@@ -38,8 +38,8 @@ func TestLoadDotEnv(t *testing.T) {
 
 	loadDotEnv(good)
 
-	if got := os.Getenv("RADIANCE_API_KEY"); got != "secret123" {
-		t.Errorf("RADIANCE_API_KEY: want secret123, got %q", got)
+	if got := os.Getenv("API_KEY"); got != "secret123" {
+		t.Errorf("API_KEY: want secret123, got %q", got)
 	}
 	if got := os.Getenv("QUOTED"); got != "quoted value" {
 		t.Errorf("QUOTED: want quoted value, got %q", got)

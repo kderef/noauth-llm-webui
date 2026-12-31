@@ -79,7 +79,7 @@ func TestConversationPersistence(t *testing.T) {
 	payloads := make(chan map[string]any, 8)
 	srv := fakeUpstream(t, payloads)
 	defer srv.Close()
-	t.Setenv("RADIANCE_BASE_URL", srv.URL+"/v1")
+	t.Setenv("API_BASE_URL", srv.URL+"/v1")
 
 	mux := newMux()
 
@@ -258,7 +258,7 @@ func TestCreateConversationEndpoint(t *testing.T) {
 	payloads := make(chan map[string]any, 8)
 	srv := fakeUpstream(t, payloads)
 	defer srv.Close()
-	t.Setenv("RADIANCE_BASE_URL", srv.URL+"/v1")
+	t.Setenv("API_BASE_URL", srv.URL+"/v1")
 
 	mux := newMux()
 
@@ -365,7 +365,7 @@ func TestDeriveTitle(t *testing.T) {
 func TestConversationIDValidation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DATA_DIR", dir)
-	mux := newMux() // no RADIANCE_BASE_URL needed: all cases must fail before any network call
+	mux := newMux() // no API_BASE_URL needed: all cases must fail before any network call
 
 	// Path-traversal conversation id is rejected, not written to disk.
 	body := fmt.Sprintf(`{"model":"m1","conversation_id":"../../evil","messages":[{"role":"user","content":"hi"}]}`)
@@ -407,7 +407,7 @@ func TestChatWithoutClientIDEphemeral(t *testing.T) {
 	payloads := make(chan map[string]any, 4)
 	srv := fakeUpstream(t, payloads)
 	defer srv.Close()
-	t.Setenv("RADIANCE_BASE_URL", srv.URL+"/v1")
+	t.Setenv("API_BASE_URL", srv.URL+"/v1")
 
 	mux := newMux()
 	body := fmt.Sprintf(`{"model":"m1","conversation_id":%q,"messages":[{"role":"user","content":"hi"}]}`, testConvID)
