@@ -2,10 +2,14 @@
 
 const log = document.getElementById("log");
 const modelSel = document.getElementById("model");
-const effortWrap = document.querySelector(".effort-wrap");
 const effortBtn = document.getElementById("effortBtn");
+const effortWrap = effortBtn.closest(".effort-wrap");
 const effortLabel = document.getElementById("effortLabel");
 const effortMenu = document.getElementById("effortMenu");
+const topEffortBtn = document.getElementById("topEffortBtn");
+const topEffortWrap = topEffortBtn.closest(".effort-wrap");
+const topEffortLabel = document.getElementById("topEffortLabel");
+const topEffortMenu = document.getElementById("topEffortMenu");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const sendBtn = document.getElementById("send");
@@ -388,43 +392,57 @@ input.addEventListener("input", () => {
 modelSel.addEventListener("change", () => localStorage.setItem("model", modelSel.value));
 
 // Effort control: custom button + popup menu (a <select> can't host the icon).
-// "" means thinking off; the control is dimmed then.
+// "" means thinking off; the control is dimmed then. Two instances share one
+// state: composer trigger (desktop/tablet) and top-bar trigger (phones only).
 let effort = "low";
+
+const effortControls = [
+  { wrap: effortWrap, btn: effortBtn, label: effortLabel, menu: effortMenu },
+  { wrap: topEffortWrap, btn: topEffortBtn, label: topEffortLabel, menu: topEffortMenu },
+];
 
 function setEffort(value) {
   effort = value;
-  for (const item of effortMenu.querySelectorAll("button")) {
-    item.setAttribute("aria-checked", String(item.dataset.value === value));
-    if (item.dataset.value === value) effortLabel.textContent = item.textContent;
+  for (const c of effortControls) {
+    for (const item of c.menu.querySelectorAll("button")) {
+      item.setAttribute("aria-checked", String(item.dataset.value === value));
+      if (item.dataset.value === value) c.label.textContent = item.textContent;
+    }
+    c.wrap.classList.toggle("effort-off", !value);
   }
-  effortWrap.classList.toggle("effort-off", !value);
 }
 
 function closeEffortMenu() {
-  effortMenu.hidden = true;
-  effortBtn.setAttribute("aria-expanded", "false");
+  for (const c of effortControls) {
+    c.menu.hidden = true;
+    c.btn.setAttribute("aria-expanded", "false");
+  }
 }
 
-effortBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const open = effortMenu.hidden;
-  effortMenu.hidden = !open;
-  effortBtn.setAttribute("aria-expanded", String(open));
-});
-
-for (const item of effortMenu.querySelectorAll("button")) {
-  item.addEventListener("click", () => {
-    setEffort(item.dataset.value);
-    closeEffortMenu();
+for (const c of effortControls) {
+  c.btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = c.menu.hidden;
+    closeEffortMenu(); // also guards against two open menus after a viewport change
+    if (open) {
+      c.menu.hidden = false;
+      c.btn.setAttribute("aria-expanded", "true");
+    }
   });
+  for (const item of c.menu.querySelectorAll("button")) {
+    item.addEventListener("click", () => {
+      setEffort(item.dataset.value);
+      closeEffortMenu();
+    });
+  }
 }
 
 // Close on outside click or Escape.
 document.addEventListener("click", (e) => {
-  if (!effortWrap.contains(e.target)) closeEffortMenu();
+  if (!effortControls.some((c) => c.wrap.contains(e.target))) closeEffortMenu();
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !effortMenu.hidden) closeEffortMenu();
+  if (e.key === "Escape") closeEffortMenu();
 });
 
 // --- conversations sidebar ---
