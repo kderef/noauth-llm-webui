@@ -249,7 +249,14 @@ function createStoredReasoningBlock(text) {
   return details;
 }
 
-// Collapsed block listing a reply's web searches and the pages they found. Used
+// How each tool reads in the block below: its argument, then the wording while it
+// runs, when it is done, and when it failed.
+const toolLabels = {
+  web_search: { arg: "query", running: "Searching for", done: "Searched for", failed: "search failed" },
+  fetch_url: { arg: "url", running: "Reading", done: "Read", failed: "could not be read" },
+};
+
+// Collapsed block listing a reply's tool calls and the pages they found. Used
 // for stored steps and, through update(), for tool events of a live reply.
 function createSearchBlock() {
   const details = document.createElement("details");
@@ -259,32 +266,34 @@ function createSearchBlock() {
   details.append(summary, list);
   const steps = new Map(); // call id -> latest state
 
-  const queryOf = (step) => {
+  const labelsOf = (step) => toolLabels[step.name] || toolLabels.web_search;
+  const subjectOf = (step) => {
+    let value;
     try {
-      const { query } = JSON.parse(step.arguments);
-      return query ? `“${query}”` : "the web";
-    } catch {
-      return "the web";
-    }
+      value = JSON.parse(step.arguments)[labelsOf(step).arg];
+    } catch { /* cut-off arguments */ }
+    if (step.name === "fetch_url") return value ? String(value).replace(/^https?:\/\//, "") : "a page";
+    return value ? `“${value}”` : "the web";
   };
 
-  // busy adds dots: a search is running, or the model is reading the results.
+  // busy adds dots: a tool is running, or the model is reading the results.
   const render = (busy) => {
     const all = [...steps.values()];
     const running = all.find((s) => !s.done);
     let label;
-    if (running) label = `Searching for ${queryOf(running)} `;
-    else if (all.every((s) => s.failed)) label = "Web search failed ";
+    if (running) label = `${labelsOf(running).running} ${subjectOf(running)} `;
+    else if (all.every((s) => s.failed)) label = all.some((s) => s.name !== "fetch_url") ? "Web search failed " : "Page could not be read ";
     else {
-      label = `Searched for ${queryOf(all.find((s) => !s.failed))} `;
+      const shown = all.find((s) => !s.failed);
+      label = `${labelsOf(shown).done} ${subjectOf(shown)} `;
       if (all.length > 1) label += `and ${all.length - 1} more `;
     }
     summary.replaceChildren(label, ...(busy ? [createDots()] : []));
 
     list.replaceChildren(...all.flatMap((step) => {
       const title = document.createElement("p");
-      title.textContent = queryOf(step);
-      if (step.done && !step.sources?.length) title.append(step.failed ? ": search failed" : ": no results");
+      title.textContent = subjectOf(step);
+      if (step.done && !step.sources?.length) title.append(`: ${step.failed ? labelsOf(step).failed : "no results"}`);
       const links = document.createElement("ul");
       for (const { title, url } of step.sources || []) {
         const li = document.createElement("li");
