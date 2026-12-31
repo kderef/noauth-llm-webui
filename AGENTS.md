@@ -249,7 +249,7 @@ Facts:
 - Wake-on-LAN is set in NetworkManager (`802-3-ethernet.wake-on-lan magic`), so it survives restarts. The PC uses real suspend (`deep`), from which the network card wakes it.
 - After waking, the containers kept running and the first answer took 7.9 s, nearly all of it loading a cold model. The kernel's `amdgpu ... MODE1 reset` lines appeared on that successful wake too, so they alone don't mean a fault.
 - **With a model loaded, suspending can fail** (seen 2026-12-31, 4 of 5 tries), depending on the free RAM: graphics memory has to be copied to RAM, but Radiance locks 12.5 GB of the 32 GB. The log says `Buffer eviction failed` and `Failed to put system to sleep`, and the PC comes straight back, which looks like being woken up. The network drops for a few seconds, so a chat then gets "upstream unreachable". The one that worked, at 18:35, had a model loaded too.
-- So Radiance unloads idle models: `defaults: {ttl: 10m, park: unload}` in its own config (`~/radiance-compose/tp1.radiance.yaml`, outside this repo, since 2026-12-31). The next question then waits about 8 s. Suspending by hand within those 10 minutes can still fail.
+- So Radiance unloads idle models: `defaults: {ttl: 10m, park: unload}` in its own config (`~/radiance-compose/tp1.radiance.yaml`, outside this repo, since 2026-12-31). The next question then waits about 8 s. For suspending by hand sooner than that, see `sleep.go` below.
 - **Not tested yet:** a sleep of hours.
 
 ### Waking the PC
@@ -268,6 +268,9 @@ Facts:
 - The block is GNOME's own (`gnome-session-inhibit --inhibit suspend`), which gives way when the user suspends by hand. It needs a logged-in GNOME session: at the login screen after a restart nothing blocks suspend.
 - A refused key ends the service and systemd retries after a minute, because Radiance logs every refusal.
 - The key is copied to `~/.config/keepawake.env`: after changing it in `.env`, delete that file and run the installer again. `KEEPAWAKE_HOLD` and `KEEPAWAKE_URL` can be set there too.
+- **`sleep.go`: before every sleep it stops the container in `KEEPAWAKE_CONTAINER`** (`radiance-tp1` here) and starts it after waking, because Radiance has no command to only unload. A logind delay lock (5 s at most) makes the PC wait; stopping took 0.9 s with a model loaded, and Radiance answered 0.2 s after the start.
+- A marker in `~/.local/state/keepawake/` says that the service stopped it, so a container the user stopped stays stopped. After a power cut during sleep it is started at the next login, not at boot.
+- Stopping was tested with a fake sleep signal, real Radiance and a real lock; **not yet with a real suspend**.
 - Tested against Radiance with short holds: block appears after an answer, not after a model list, and goes away again. **Not tested:** a real 30 minutes without input, and that GNOME suspends once the block ends.
 
 ## Run / deploy

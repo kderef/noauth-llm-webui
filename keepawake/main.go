@@ -3,6 +3,8 @@
 //
 // It reads the server's own status. Pages that are merely open ask for the
 // model list, which isn't counted there, so they don't keep the PC awake.
+//
+// It can also stop the server's container before the PC sleeps, see sleep.go.
 package main
 
 import (
@@ -232,6 +234,16 @@ func main() {
 	block := &inhibitor{command: []string{"gnome-session-inhibit", "--app-id", "keepawake",
 		"--reason", "The AI server is in use", "--inhibit", "suspend", "--inhibit-only"}}
 	defer block.set(false)
+	if container := os.Getenv("KEEPAWAKE_CONTAINER"); container != "" {
+		sl, err := newSleeper(container)
+		if err != nil {
+			log.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { sl.run(ctx); close(done) }()
+		defer func() { cancel(); <-done }()
+		log.Printf("stopping %s before the PC sleeps", container)
+	}
 
 	log.Printf("watching %s, staying awake for %s after each answer", url, hold)
 	tick := time.NewTicker(pollEvery)
