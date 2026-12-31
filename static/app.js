@@ -18,6 +18,7 @@ const attachBtn = document.getElementById("attachBtn");
 const fileInput = document.getElementById("fileInput");
 const attachRow = document.getElementById("attachRow");
 const convList = document.getElementById("convList");
+const offlineNotice = document.getElementById("offlineNotice");
 const newChatBtn = document.getElementById("newChat");
 const menuBtn = document.getElementById("menuBtn");
 
@@ -48,6 +49,34 @@ function getClientId() {
 const clientId = getClientId();
 
 let convId = localStorage.getItem("last_conv_id") || uuid();
+
+// --- server status ---
+// The proxy returns 502 when the AI server is unreachable; while it's down,
+// chatting/uploading/thinking are disabled but stored conversations stay browsable.
+let serverOffline = false;
+let retryTimer = null;
+
+// Polls /api/models every 5 s until the upstream answers again, then reloads models.
+function startServerRetry() {
+  if (retryTimer) return;
+  retryTimer = setInterval(async () => {
+    const res = await fetch("/api/models", { cache: "no-store" }).catch(() => null);
+    if (res && res.ok) {
+      clearInterval(retryTimer);
+      retryTimer = null;
+      loadModels();
+    }
+  }, 5000);
+}
+
+function setServerOffline(offline) {
+  if (serverOffline === offline) return;
+  serverOffline = offline;
+  document.body.classList.toggle("server-offline", offline);
+  form.hidden = offline;
+  offlineNotice.hidden = !offline;
+  for (const c of effortControls) c.btn.disabled = offline;
+}
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -116,8 +145,12 @@ async function loadModels() {
         options[0];
     }
     if (pick) modelSel.value = pick.value;
+    setServerOffline(false);
   } catch (e) {
-    appendMsg("error", `Failed to load models: ${e.message}`);
+    // Upstream unreachable: keep conversations readable, swap the composer for
+    // an offline notice, and poll again until it comes back.
+    setServerOffline(true);
+    startServerRetry();
   }
 }
 
@@ -300,6 +333,9 @@ async function sendMessage(e) {
     });
 
     if (!res.ok) {
+      // 502 means the AI server went down between page load and this send.
+      if (res.status === 502) setServerOffline(true);
+      startServerRetry();
       throw new Error(await apiError(res));
     }
 

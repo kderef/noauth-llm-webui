@@ -95,6 +95,9 @@
   .chip { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 0.2rem 0.5rem; font-size: 0.75rem; display: flex; gap: 0.3rem; align-items: center; max-width: 10rem; }
   .chip .x { cursor: pointer; color: #f88; font-weight: bold; background: none; border: none; padding: 0 0.2rem; font-size: 0.9rem; }
 
+  /* offline notice replaces the composer while upstream is unreachable */
+  .offline-notice { padding: 1rem; text-align: center; color: var(--muted); border-top: 1px solid var(--border); background: var(--panel); font-size: 0.925rem; }
+
   /* sidebar */
   #sidebar { width: 16rem; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; overflow-y: auto; }
   #newChat { width: 100%; text-align: left; border-radius: 10px; padding: 0.5rem 0.75rem; }
@@ -156,6 +159,7 @@
   </div>
 </header>
 <main id="log"></main>
+<div id="offlineNotice" class="offline-notice" hidden>The AI Server is offline</div>
 <form id="composer">
   <button type="button" id="attachBtn" class="plus-btn" title="Attach file">+</button>
   <input type="file" id="fileInput" hidden multiple>
