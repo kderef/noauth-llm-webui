@@ -227,7 +227,7 @@ func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, 
 		}
 
 		for _, m := range userMsgs {
-			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content), Files: m.Files})
+			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content), Files: m.Files, Time: m.Time})
 		}
 		if reply = assistantMessage(reply); reply.Content != "" {
 			conv.Messages = append(conv.Messages, reply)
@@ -259,12 +259,10 @@ func (m message) titleText() string {
 
 // assistantMessage tidies a finished reply for storage.
 func assistantMessage(reply message) message {
-	return message{
-		Role:      "assistant",
-		Content:   strings.TrimSpace(contentToString(reply.Content)),
-		Reasoning: strings.TrimSpace(reply.Reasoning),
-		Steps:     reply.Steps,
-	}
+	reply.Role = "assistant"
+	reply.Content = strings.TrimSpace(contentToString(reply.Content))
+	reply.Reasoning = strings.TrimSpace(reply.Reasoning)
+	return reply
 }
 
 // errReplyChanged reports that the messages to replace are no longer as they were.

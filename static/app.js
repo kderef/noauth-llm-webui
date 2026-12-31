@@ -165,11 +165,36 @@ function createCopyButton(label, text) {
   return btn;
 }
 
+// "4.2 s", "42 s" or "1 min 5 s".
+function formatDuration(ms) {
+  if (ms < 9950) return `${(ms / 1000).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+// When a message was sent or a reply finished, and how long the reply took. The
+// date is always there, because a page can stay open past midnight.
+function createStamp(time, duration) {
+  const date = new Date(time);
+  const el = document.createElement("time");
+  el.className = "stamp";
+  el.dateTime = date.toISOString();
+  el.title = date.toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" });
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  el.textContent = date.toLocaleString(undefined, { day: "numeric", month: "short", year, hour: "2-digit", minute: "2-digit" });
+  if (duration !== undefined) {
+    el.textContent += ` · ${formatDuration(duration)}`;
+    el.title += `\nAnswered in ${formatDuration(duration)}`;
+  }
+  return el;
+}
+
 // Row under a message. Copies the original markdown (trimmed, as stored), without
 // reasoning.
 // Add it to a reply after the last render: rendering replaces everything in it.
 // CSS hides "regenerate" while this chat is streaming or the AI server is down.
-function appendActions(div, text, canRegenerate) {
+// Messages from before times were stored have no time.
+function appendActions(div, text, { canRegenerate, time, duration } = {}) {
   const row = document.createElement("div");
   row.className = "actions";
   if (text.trim()) row.append(createCopyButton("Copy message", text.trim()));
@@ -179,6 +204,8 @@ function appendActions(div, text, canRegenerate) {
     btn.classList.add("regenerate");
     row.append(btn);
   }
+  // On the inner side, so the icons stay at the edge of the message.
+  if (time) row[div.classList.contains("user") ? "prepend" : "append"](createStamp(time, duration));
   if (row.hasChildNodes()) div.append(row);
 }
 
@@ -437,7 +464,7 @@ function createFileRow(files) {
   return row;
 }
 
-function appendMsg(role, text, { reasoning, steps, files, canRegenerate } = {}) {
+function appendMsg(role, text, { reasoning, steps, files, ...actions } = {}) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   if (role === "user") {
@@ -448,7 +475,7 @@ function appendMsg(role, text, { reasoning, steps, files, canRegenerate } = {}) 
       bubble.textContent = text || "(attachments only)"; // from before files were stored
       div.append(bubble);
     }
-    appendActions(div, text, canRegenerate);
+    appendActions(div, text, actions);
   } else {
     // Content first, then prepend the reasoning block above it — assigning
     // innerHTML would clobber children added before it.
@@ -460,7 +487,7 @@ function appendMsg(role, text, { reasoning, steps, files, canRegenerate } = {}) 
       div.prepend(search.details);
     }
     if (reasoning) div.prepend(createStoredReasoningBlock(reasoning));
-    if (role === "assistant" && text) appendActions(div, text, canRegenerate);
+    if (role === "assistant" && text) appendActions(div, text, actions);
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -742,7 +769,10 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   // Notices from an earlier attempt are not worth restoring.
   const replaced = regenerateTurn ? cutAfterTurn(regenerateTurn).filter((n) => !n.classList.contains("error")) : [];
   const files = attachments.map(([, info]) => info);
-  const userDiv = regenerateTurn ? null : appendMsg("user", content, { files, canRegenerate: true });
+  // Measured here as well as on the server, whose stored values show after a reload.
+  const started = performance.now();
+  const replyStamp = () => ({ time: Date.now(), duration: performance.now() - started });
+  const userDiv = regenerateTurn ? null : appendMsg("user", content, { files, canRegenerate: true, time: Date.now() });
   const assistantDiv = appendMsg("assistant", "");
   let loadingEl = createLoadingIndicator();
   assistantDiv.appendChild(loadingEl);
@@ -897,7 +927,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
     keepingScroll(() => {
       renderAssistant(); // final render without further throttling
       if (warning) appendStreamNotice(assistantDiv, warning);
-      if (rawText) appendActions(assistantDiv, rawText, !warning);
+      if (rawText) appendActions(assistantDiv, rawText, { canRegenerate: !warning, ...replyStamp() });
       if (warning) userDiv?.querySelector(".regenerate")?.remove(); // the server doesn't have it
     });
   } catch (e) {
@@ -907,7 +937,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
       keepingScroll(() => {
         renderAssistant();
         if (!aborted) appendStreamNotice(assistantDiv, `Error: ${e.message}`);
-        appendActions(assistantDiv, rawText, true);
+        appendActions(assistantDiv, rawText, { canRegenerate: true, ...replyStamp() });
       });
     } else {
       // Nothing came back, so the server saved nothing: undo the send.
@@ -1166,6 +1196,8 @@ async function loadConversation(id, { keepScroll = false } = {}) {
       appendMsg(m.role, String(m.content ?? ""), {
         reasoning: m.reasoning ? String(m.reasoning) : undefined,
         steps: m.steps,
+        time: m.time,
+        duration: m.duration_ms,
         files: m.files?.map((f) => ({ ...f, url: `/api/conversations/${conv.id}/files/${f.id}` })),
         // Same rule as the server: not when the prompt had images that are lost.
         canRegenerate: !!(prompt?.content || prompt?.files) && !prompt.lost_images,

@@ -16,6 +16,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Streams are per conversation** (`streams` in `app.js`): the user may switch chats mid-reply, so stream code must use its own captured id, never the global `convId`, without checking they match.
 - **Empty-chat greeting is CSS-driven:** it shows when `#log` has no child nodes at all (`:empty`), so never leave whitespace or placeholders in `#log`. `body.booting` hides it until the last chat is restored.
 - **Rendering replaces everything inside a reply:** add notices and the row with the copy and regenerate icons (`appendActions`) only after the final `renderAssistant()`.
+- **Message times:** `time` (user: arrived, reply: finished), `duration_ms` (whole turn, with searches and model loading) and `tokens_per_second` are stored per message and never sent upstream. The speed is stored only, by the user's choice "for now": don't show it unasked. During a live turn `app.js` measures time and duration itself; after a reload the stored values show. Older messages have none.
 - **Regenerate** works on any turn, from the user message or its reply, and replaces everything after that user message (the UI asks first when later turns would go). It sends `regenerate_turn` (that message's number), `seen_turns` (how many user messages the page shows) and no messages. The server answers 409 if the chat has a different number of turns, and `replaceReply()` re-checks under the lock; the old messages stay until the new reply has text. Turns from before files were stored may be marked `lost_images` and are refused.
 - **The sidebar DOM is a filtered view:** search hides rows, so ask `findConv(id)` whether a chat exists, never the DOM.
 - **Model warm/cold state goes stale:** `refreshModelStates()` re-reads it after each turn without touching the selection; `loadModels()` also picks a model, so don't use it for a refresh.
@@ -84,13 +85,14 @@ Facts, tested on `qwen4-radiance`:
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 
 - `http://localhost:8000/v1`, OpenAI-compatible, Bearer key from the required `API_KEY` env var (server-side only; never commit it). Radiance v2.13.0, llama.cpp-style.
 - **Models** (last seen 2026-12-31): `qwen4-radiance` (resident, 65k ctx), `qwen4-iq3r-df2` (cold, 32k ctx). `muse15` is no longer listed. Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
 - **Reasoning:** arrives as per-chunk `delta.reasoning_content` (mapped); `delta.reasoning` is a duplicate and ignored. No inline `<think>` tags; no `chat_template_kwargs`.
+- **Speed:** the chunk with `finish_reason` carries `timings` (`predicted_n` tokens including thinking, `predicted_ms`), without asking for usage. Summed over tool rounds. A stopped reply never gets them.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side, omitted when empty/invalid to avoid 400s.
 - **Vision:** multimodal `content[]` with `image_url` data URIs works end-to-end (verified with a red PNG). Undecodable image bytes → upstream 400 "the media could not be used: decoding failed"; server passes bytes through unvalidated.
 

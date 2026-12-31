@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -93,6 +94,29 @@ type message struct {
 	// so that a turn stays one user and one assistant message; toolMessages expands
 	// them for upstream.
 	Steps []toolStep `json:"steps,omitempty"`
+	// Time is when a user message arrived or a reply was finished. Messages from
+	// before this was recorded have none.
+	Time time.Time `json:"time,omitzero"`
+	// DurationMS is how long a reply took, from request to last word, so including
+	// searches and loading the model.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+	// TokensPerSecond is the model's writing speed as reported upstream, thinking
+	// included. Unknown for a stopped reply. Stored only, not shown.
+	TokensPerSecond float64 `json:"tokens_per_second,omitempty"`
+}
+
+// genTimings counts the tokens a model wrote and the time it spent on them.
+type genTimings struct {
+	Tokens int     `json:"predicted_n"`
+	MS     float64 `json:"predicted_ms"`
+}
+
+// perSecond returns the speed rounded to one decimal, or 0 when unknown.
+func (g genTimings) perSecond() float64 {
+	if g.Tokens <= 0 || g.MS <= 0 {
+		return 0
+	}
+	return math.Round(float64(g.Tokens)/g.MS*10000) / 10
 }
 
 type upstreamChunk struct {
@@ -112,9 +136,11 @@ type upstreamChunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+	Timings genTimings `json:"timings"` // comes with the finish reason
 }
 
 func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiKey string) {
+	started := time.Now()
 	var req chatRequest
 	r.Body = http.MaxBytesReader(w, r.Body, maxChatBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -140,6 +166,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		req.Messages[i].LostImages = false
 		req.Messages[i].Files = nil // set from AttachmentIDs only
 		req.Messages[i].Steps = nil
+		req.Messages[i].Time = started
 	}
 
 	if err := attachUploads(&req); err != nil {
@@ -228,7 +255,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	flusher := w.(http.Flusher)
 	var reply, reasoning strings.Builder // accumulated over all rounds for persistence
 	var steps []toolStep
-	streamErr := "" // failure to report to the browser
+	var speed genTimings // summed over all rounds
+	streamErr := ""      // failure to report to the browser
 	searching := req.WebSearch
 
 	// Each round is one model call. The model may ask for tools, whose results go
@@ -277,7 +305,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 
 		var roundText, roundReasoning strings.Builder
 		var calls []toolCall
-		calls, streamErr = readChatStream(resp.Body, func(content, thought string) {
+		var timings genTimings
+		calls, timings, streamErr = readChatStream(resp.Body, func(content, thought string) {
 			// Text from separate rounds must not run together.
 			if content != "" && roundText.Len() == 0 && reply.Len() > 0 {
 				content = "\n\n" + content
@@ -293,6 +322,8 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			flusher.Flush()
 		})
 		resp.Body.Close()
+		speed.Tokens += timings.Tokens
+		speed.MS += timings.MS
 		if streamErr != "" || len(calls) == 0 {
 			break
 		}
@@ -352,7 +383,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 
 		if persist {
 			var err error
-			answer := message{Content: reply.String(), Reasoning: reasoning.String(), Steps: steps}
+			finished := time.Now()
+			answer := message{
+				Content: reply.String(), Reasoning: reasoning.String(), Steps: steps,
+				Time: finished, DurationMS: finished.Sub(started).Milliseconds(), TokensPerSecond: speed.perSecond(),
+			}
 			if regenerate {
 				err = st.replaceReply(cid, convID, req.Model, req.RegenerateTurn, replaced, answer)
 			} else {
@@ -402,8 +437,9 @@ func postChat(ctx context.Context, baseURL, apiKey string, payload map[string]an
 }
 
 // readChatStream reads one upstream reply, passing text on as it arrives. It
-// returns the tool calls the model asked for, and why the stream failed or "".
-func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (calls []toolCall, streamErr string) {
+// returns the tool calls the model asked for, the timings if upstream gave any, and
+// why the stream failed or "".
+func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (calls []toolCall, timings genTimings, streamErr string) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	position := map[int]int{} // upstream call index -> position in calls
@@ -414,7 +450,7 @@ func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (ca
 			continue
 		}
 		if data == "[DONE]" {
-			return calls, ""
+			return calls, timings, ""
 		}
 
 		var chunk upstreamChunk
@@ -423,7 +459,10 @@ func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (ca
 			continue
 		}
 		if msg := upstreamErrorText(chunk.Error); msg != "" {
-			return nil, "upstream error: " + msg
+			return nil, timings, "upstream error: " + msg
+		}
+		if chunk.Timings.Tokens > 0 {
+			timings = chunk.Timings
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -449,16 +488,16 @@ func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (ca
 			calls[i].Arguments += part.Function.Arguments
 		}
 		if chunk.Choices[0].FinishReason != nil {
-			return calls, ""
+			return calls, timings, ""
 		}
 	}
 
 	// Upstream died, closed early, or the browser went away (Stop / reload).
 	if err := scanner.Err(); err != nil {
 		log.Printf("/api/chat: scanner error: %v", err)
-		return nil, "upstream stream failed"
+		return nil, timings, "upstream stream failed"
 	}
-	return nil, "upstream closed the stream early"
+	return nil, timings, "upstream closed the stream early"
 }
 
 // cannotRegenerate explains why the reply to user message number turn can't be
