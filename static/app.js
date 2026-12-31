@@ -278,6 +278,16 @@ function createSearchBlock() {
     return value ? `“${value}”` : "the web";
   };
 
+  // One part per tool, in order of first use: "Searched for “x”, read 2 pages".
+  const summarize = (worked) => {
+    const parts = [...new Set(worked.map(labelsOf))].map((labels) => {
+      const [first, ...more] = worked.filter((s) => labelsOf(s) === labels);
+      if (more.length && first.name === "fetch_url") return `${labels.done} ${more.length + 1} pages`;
+      return `${labels.done} ${subjectOf(first)}` + (more.length ? ` and ${more.length} more` : "");
+    });
+    return parts.map((p, i) => (i ? p[0].toLowerCase() + p.slice(1) : p)).join(", ");
+  };
+
   // busy adds dots: a tool is running, or the model is reading the results.
   const render = (busy) => {
     const all = [...steps.values()];
@@ -288,9 +298,7 @@ function createSearchBlock() {
       if (all.some((s) => s.name === "web_search")) label = "Web search failed ";
       else label = all.some((s) => s.name === "fetch_url") ? "Page could not be read " : "Calculation failed ";
     } else {
-      const shown = all.find((s) => !s.failed);
-      label = `${labelsOf(shown).done} ${subjectOf(shown)} `;
-      if (all.length > 1) label += `and ${all.length - 1} more `;
+      label = `${summarize(all.filter((s) => !s.failed))} `;
     }
     summary.replaceChildren(label, ...(busy ? [createDots()] : []));
 
