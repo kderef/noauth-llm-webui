@@ -263,7 +263,10 @@ async function sendMessage(e) {
     requestAnimationFrame(() => {
       renderPending = false;
       renderAssistant();
-      log.scrollTop = log.scrollHeight;
+      // Only follow the stream when the user is already at the bottom; never
+      // fight someone who scrolled up to read earlier output.
+      const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+      if (nearBottom) log.scrollTop = log.scrollHeight;
     });
   };
 
@@ -358,7 +361,9 @@ stopBtn.addEventListener("click", () => {
 });
 
 input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  // On phones/tablets Enter should insert a newline; send is the button's job.
+  const touchDevice = window.matchMedia("(pointer: coarse)").matches;
+  if (e.key === "Enter" && !e.shiftKey && !touchDevice) {
     e.preventDefault();
     form.requestSubmit();
   }
@@ -496,6 +501,10 @@ function closeSidebar() {
 
 newChatBtn.addEventListener("click", startNewChat);
 menuBtn.addEventListener("click", () => document.body.classList.toggle("sidebar-open"));
+document.getElementById("scrim").addEventListener("click", closeSidebar);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeSidebar();
+});
 
 loadModels();
 refreshConversations().then(() => {

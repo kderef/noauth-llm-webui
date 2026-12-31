@@ -13,4 +13,4 @@
 - [x] Web interface with a chat bar, model selection, thinking menu, and file uploading
 - [x] Query the Radiance OpenAI API endpoint at http://localhost:8000/v1
 - [x] Inline markdown, code block, and think block support
-- [ ] Mobile browser support
+- [x] Mobile browser support
