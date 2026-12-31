@@ -46,7 +46,9 @@ go run .
 Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` works too. Use either this or the container, not both: they share the port and the data folder.
 
 ### Files
-Attach photos and text files with the + button, by pasting, or by dropping them on the page. They are kept with the chat, so you can ask about them later, and are deleted with it. In long chats only the 4 newest images go to the model again; for an older one, send it again.
+Attach photos, PDFs and text files with the + button, by pasting, or by dropping them on the page. They are kept with the chat, so you can ask about them later, and are deleted with it. In long chats only the 4 newest images go to the model again; for an older one, send it again.
+
+Of a PDF, the model gets the text, and scanned pages as images. The PDF itself stays on your device. Up to about 60,000 characters and 10 scanned pages are used; you see a message when something was left out. PDFs with a password can't be read. The model can't open links to PDFs yet.
 
 ### Web search
 The model can search the web and read pages before it answers, also when you paste a link. It can only open public pages, nothing on your home network. The Search button below the message box turns this off; it is on again after every page load. Results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. Without it, chats still work, but the model can't look things up.
@@ -75,6 +77,8 @@ The ring beside the Send button (on phones: in the top bar) shows how much of th
 - [x] Calculator
 - [x] Weather
 - [x] Dates
+- [x] PDF uploads
+- [ ] Reading PDFs from links
 - [x] Shows how full the model's context is
 - [x] Runs as a Docker container
 

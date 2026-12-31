@@ -25,6 +25,7 @@ type uploadRequest struct {
 	Name string `json:"name"`
 	Mime string `json:"mime"`
 	Data string `json:"data"` // base64 of file contents (no data: prefix)
+	Doc  string `json:"doc"`  // name of the PDF this image is a page of, if any
 }
 
 type uploadResponse struct {
@@ -33,6 +34,7 @@ type uploadResponse struct {
 	Mime   string `json:"mime"`
 	Size   int    `json:"size"`
 	IsText bool   `json:"is_text"`
+	Doc    string
 	Data   []byte // kept server-side; inlined into the prompt on chat send
 	added  time.Time
 }
@@ -78,6 +80,9 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		Data:   raw,
 		IsText: isTextMime(req.Mime) || looksLikeText(raw),
 		added:  time.Now(),
+	}
+	if req.Doc != "" {
+		entry.Doc = sanitizeUploadName(req.Doc)
 	}
 	if !entry.IsText && !isImageMime(entry.Mime) {
 		http.Error(w, `{"error":"only images and text files are supported"}`, http.StatusUnsupportedMediaType)

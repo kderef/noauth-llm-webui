@@ -111,6 +111,58 @@ func TestOnlyNewestImagesAreResent(t *testing.T) {
 	}
 }
 
+func TestScannedPagesStayTogether(t *testing.T) {
+	scan := func(doc string, pages int) message {
+		m := message{Role: "user"}
+		for n := 1; n <= pages; n++ {
+			m.Files = append(m.Files, storedFile{ID: fmt.Sprint(doc, n), Name: fmt.Sprintf("%s, page %d", doc, n), Mime: "image/jpeg", Doc: doc, data: []byte("x")})
+		}
+		return m
+	}
+	photo := func(id string) message {
+		return message{Role: "user", Files: []storedFile{{ID: id, Mime: "image/png"}}}
+	}
+	text := message{Role: "user", Content: "q"}
+	for name, c := range map[string]struct {
+		msgs []message
+		old  int
+	}{
+		"follow-up":              {[]message{scan("a", 10), text}, 0},
+		"three photos later":     {[]message{scan("a", 10), photo("1"), photo("2"), photo("3"), text}, 0},
+		"four photos later":      {[]message{scan("a", 10), photo("1"), photo("2"), photo("3"), photo("4"), text}, 10},
+		"older scan":             {[]message{scan("a", 10), scan("b", 5), text}, 10},
+		"older photo":            {[]message{photo("1"), scan("a", 10), text}, 1},
+		"same scan twice":        {[]message{scan("a", 10), scan("a", 10), text}, 10},
+		"scan in newest message": {[]message{photo("1"), scan("a", 10)}, 1},
+	} {
+		// The ids repeat in "same scan twice"; make them unique.
+		for i, m := range c.msgs {
+			for j := range m.Files {
+				m.Files[j].ID += fmt.Sprint("-", i)
+			}
+		}
+		if old := oldImages(c.msgs); len(old) != c.old {
+			t.Errorf("%s: %d images left out, want %d: %v", name, len(old), c.old, old)
+		}
+	}
+	raw, _ := json.Marshal(userContent(scan("letter.pdf", 2), nil, nil))
+	if !strings.Contains(string(raw), "letter.pdf, page 2:") {
+		t.Errorf("page not named: %s", raw)
+	}
+}
+
+// The browser refuses module scripts that are served with another type.
+func TestPDFReaderIsServed(t *testing.T) {
+	mux := newMux()
+	for _, path := range []string{"/pdf.js", "/vendor/pdfjs/pdf.min.mjs", "/vendor/pdfjs/pdf.worker.min.mjs", "/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/javascript") {
+			t.Errorf("%s: %d %s", path, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+}
+
 func TestStoredFilesAreRemoved(t *testing.T) {
 	st := &store{dataDir: t.TempDir()}
 	sendFiles(t, st, "a", "1.txt:text/plain:one")

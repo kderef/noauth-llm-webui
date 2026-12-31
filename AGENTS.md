@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator, the weather tool and the date tool are complete. **Next: M6, PDF uploads** (researched, no code yet), below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator, the weather tool and the date tool are complete. M6 is half done: attached PDFs work. **Next: PDF links in `fetch_url`**, below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -108,7 +108,7 @@ Facts, tested on `qwen4-radiance`:
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
-| `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
+| `static/` | embedded UI: `index.html`, `app.js`, `pdf.js` (reads PDFs); vendored PDF.js, marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
 | `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
@@ -140,26 +140,24 @@ Headless Firefox works for screenshots and clicks with no extra packages: `firef
 - Trust `ls`/git over search indexes: a grep index once returned a phantom file with plausible content. Verify filenames against the working tree before writing docs about them.
 - Security posture: no auth by design (LAN); API key never reaches the browser; all rendered markdown through DOMPurify.
 
-## M6: PDF uploads (next; nothing built yet)
+## M6: PDFs
 
-The user asked for "pdf functionality". Family use on the home network: school letters, bills, manuals. Proposed plan, not yet confirmed by the user:
+The user chose both uploads and links (2026-12-31), as separate steps.
 
-- **Read PDFs in the browser with PDF.js**, vendored like the other libraries. Go stays stdlib only and the Docker image stays `scratch`. Load it with a dynamic `import()` on the first PDF only.
-- **Pages with text:** extract it and send it through the existing `/api/upload` as a text attachment. It is then stored and resent like any text file, so follow-ups and Regenerate work.
-- **Scanned pages** (almost no text): render to JPEG and upload as images; the model can read them. They are stored like any image, but `maxHistoryImages` (4) would drop pages of a longer scan from follow-ups: decide on that.
-- **Limits to choose:** text length (all of it is resent every turn; models have 65k or 32k context) and number of scanned pages. Tell both the user and the model when something was cut.
-- **Password-protected or broken files:** show a clear message.
+- [x] Attached PDFs, read in the browser
+- [ ] **Next:** PDF links in `fetch_url`, which now refuses them. Needs a hand-written text reader in Go (stdlib only): text only, no scans. PDF.js can't help there, as it runs in the browser.
 
-Findings:
+How uploads work:
 
-- `pdfjs-dist` 6.5.438 (Apache-2.0), `https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz`, downloaded and checked against npm's `sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==`. Nothing is copied into the repo yet.
-- Sizes: `legacy/build/pdf.min.mjs` 528K, `pdf.worker.min.mjs` 1.3M, `cmaps/` 1.7M (169 files), `standard_fonts/` 816K, `wasm/` 1.4M. The `legacy` build is meant for older browsers. Keep the licence files.
-- `wasm/` holds the scan image decoders (JPEG 2000, JBIG2) and has `*_nowasm_fallback.js` versions. Our CSP has no `wasm-unsafe-eval`, so try the fallbacks before loosening it. Untested.
-- One page image costs about 1,780 prompt tokens at 1130x1600 and 1,056 at 850x1200; `qwen4-radiance` read 36 px text correctly at both.
-- In `app.js`, the 2 MB check applies to what is uploaded, after `shrinkImage()`. A PDF itself must likewise not be held to it. The server rejects PDFs (images and text only).
-- `pendingAttachments` maps one upload id to one chip (`chip.dataset.id`). A scan needs one chip for several uploads, also in `restoreFailedDraft()`.
-- Stored text files already show as a name that opens in the viewer (`createFileRow`).
-- For making test PDFs: `libreoffice`, `magick`, `pdftotext`, `pdftoppm` and Python PIL are installed; `qpdf` is not.
+- `static/pdf.js` wraps PDF.js and is loaded with `import()` on the first PDF. The PDF itself never reaches the server: `uploadPdf()` sends its text as one text file and scanned pages as JPEGs through the normal `/api/upload`.
+- A page with under 100 letters and digits is also drawn as an image, unless blank. This covers scans with only a page number as text.
+- Limits: 50 MB, 60,000 characters (about 20,000 tokens, resent every turn), 10 scanned pages (about 20,000 tokens). When something is cut, the user sees a `.msg.notice` and the model reads the same at the start and end of the text.
+- **One chip can hold several uploads:** `pendingAttachments` maps a chip to `{name, files}`.
+- **Pages of a scan stay together in the history:** page images carry `doc`, the PDF's name. `oldImages()` sends a scan whole or not at all, so follow-ups can send more than `maxHistoryImages`. The page name goes before each such image, so the model knows the numbers.
+- **`useWasm: false`** makes PDF.js use its JavaScript decoders, so the CSP needs no `wasm-unsafe-eval`. `intent: "print"` is needed too: drawing for the screen stops in a background tab.
+- Vendored in `static/vendor/pdfjs/` (4.7 MB): the `legacy` build of `pdfjs-dist` 6.5.438 (Apache-2.0), checked against npm's checksum; from `wasm/` only the two `*_nowasm_fallback.js` files. To update, replace the same files.
+- Tested in headless Firefox: text, JPEG, JPEG 2000, JBIG2 and CCITT scans, a mixed PDF, a form, blank, broken, protected, 68 pages of text, 12 scanned pages. On `qwen4-35B-uncensored` all answers were right, also on a follow-up about a scan, and it said which pages were missing. Not tried on phones, or in Chrome or Safari.
+- For making test PDFs: `libreoffice`, `gs`, `magick` and Python PIL are installed (PIL saves RGBA as JPEG 2000 and mode `1` as CCITT); `qpdf` is not.
 
 ## Later ideas (discussed, not agreed)
 

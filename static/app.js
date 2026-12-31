@@ -39,7 +39,8 @@ let conversations = [];
 const contextTokens = new Map();
 // Bumped on every navigation so a slow response can't replace a newer choice.
 let navSeq = 0;
-// pending uploads: attachment_id -> {name, mime, blob}
+// Uploaded files for the next message: chip -> {name, files: [{id, name, mime, blob}]}.
+// A PDF can take several files: its text and its scanned pages.
 const pendingAttachments = new Map();
 // Chips of files still being uploaded. Send is off until this is empty, or the
 // message would go without them.
@@ -591,8 +592,8 @@ function appendMsg(role, text, { reasoning, reasoningTime, steps, files, ...acti
   return div;
 }
 
-// Without an id the file is still uploading; finishChip() completes the chip.
-function appendAttachmentChip(name, attachmentId) {
+// Without an attachment the file is still uploading; finishChip() completes the chip.
+function appendAttachmentChip(name, attachment) {
   const chip = document.createElement("span");
   chip.className = "chip";
   const label = document.createElement("span");
@@ -604,14 +605,14 @@ function appendAttachmentChip(name, attachmentId) {
   removeBtn.title = "Remove attachment";
   removeBtn.setAttribute("aria-label", `Remove ${name}`);
   removeBtn.addEventListener("click", () => {
-    pendingAttachments.delete(chip.dataset.id);
+    pendingAttachments.delete(chip);
     uploadingChips.delete(chip); // attachFiles() then ignores the result
     chip.remove();
     updateComposer();
   });
   chip.append(label, removeBtn);
-  if (attachmentId) {
-    chip.dataset.id = attachmentId;
+  if (attachment) {
+    pendingAttachments.set(chip, attachment);
   } else {
     label.after(createDots());
     uploadingChips.add(chip);
@@ -620,9 +621,9 @@ function appendAttachmentChip(name, attachmentId) {
   return chip;
 }
 
-function finishChip(chip, attachmentId) {
+function finishChip(chip, attachment) {
   uploadingChips.delete(chip);
-  chip.dataset.id = attachmentId;
+  pendingAttachments.set(chip, attachment);
   chip.querySelector(".dots").remove();
 }
 
@@ -661,17 +662,35 @@ async function shrinkImage(file) {
   }
 }
 
-async function uploadFile(file) {
+// doc is the name of the PDF that a page image comes from.
+async function uploadFile(file, doc) {
   const upload = isImage(file.type) ? await shrinkImage(file) : file;
   if (upload.size > maxUploadBytes) throw new Error("larger than 2 MB");
   const data = (await dataUrl(upload)).split(",")[1]; // strip data:...;base64, prefix
   const res = await fetch("/api/upload", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
-    body: JSON.stringify({ name: file.name, mime: upload.type, data }),
+    body: JSON.stringify({ name: file.name, mime: upload.type, data, doc }),
   });
   if (!res.ok) throw new Error(await apiError(res));
-  return { ...(await res.json()), blob: upload };
+  const { id, name, mime } = await res.json();
+  return { id, name, mime, blob: upload };
+}
+
+const isPdf = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+
+// Uploads what the model can read of a PDF: its text, and scanned pages as images.
+// Returns null when the chip was removed meanwhile.
+async function uploadPdf(file, chip) {
+  const cancelled = () => !uploadingChips.has(chip);
+  const { readPdf } = await import("/pdf.js");
+  const pdf = await readPdf(file, { maxPixels: maxImagePixels, maxBytes: maxUploadBytes, cancelled });
+  const files = [];
+  for (const part of pdf?.files || []) {
+    if (cancelled()) return null;
+    files.push(await uploadFile(part, isImage(part.type) ? file.name : undefined));
+  }
+  return pdf && { files, notice: pdf.notice };
 }
 
 // Adds files to the next message, whether picked, pasted or dropped.
@@ -681,10 +700,10 @@ async function attachFiles(files) {
   for (const [file, chip] of queue) {
     if (!uploadingChips.has(chip)) continue; // removed while it waited
     try {
-      const info = await uploadFile(file);
+      const { files, notice } = (isPdf(file) ? await uploadPdf(file, chip) : { files: [await uploadFile(file)] }) || {};
       if (!uploadingChips.has(chip)) continue;
-      pendingAttachments.set(info.id, { name: info.name, mime: info.mime, blob: info.blob });
-      finishChip(chip, info.id);
+      finishChip(chip, { name: file.name, files });
+      if (notice) appendMsg("notice", `${file.name}: ${notice}.`);
     } catch (e) {
       if (!uploadingChips.delete(chip)) continue;
       chip.remove();
@@ -808,10 +827,7 @@ function restoreFailedDraft(id) {
   failedDrafts.delete(id);
   input.value = [draft.content, input.value].filter(Boolean).join("\n\n");
   input.dispatchEvent(new Event("input")); // resize
-  for (const [attachmentId, info] of draft.attachments) {
-    pendingAttachments.set(attachmentId, info);
-    appendAttachmentChip(info.name, attachmentId);
-  }
+  for (const attachment of draft.attachments) appendAttachmentChip(attachment.name, attachment);
   if (draft.error) appendMsg("error", `Error: ${draft.error}`);
 }
 
@@ -828,7 +844,7 @@ async function sendMessage(e) {
   const id = convId; // the user may open another chat while this one streams
   if ((!content && pendingAttachments.size === 0) || uploadingChips.size > 0 || streams.has(id)) return;
 
-  const attachments = [...pendingAttachments];
+  const attachments = [...pendingAttachments.values()];
   attachRow.innerHTML = "";
   pendingAttachments.clear();
 
@@ -864,8 +880,8 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   // The server refuses if the chat has turns this page doesn't show.
   const seenTurns = regenerateTurn && log.querySelectorAll(".msg.user").length;
   // Notices from an earlier attempt are not worth restoring.
-  const replaced = regenerateTurn ? cutAfterTurn(regenerateTurn).filter((n) => !n.classList.contains("error")) : [];
-  const files = attachments.map(([, info]) => info);
+  const replaced = regenerateTurn ? cutAfterTurn(regenerateTurn).filter((n) => !n.matches(".error, .notice")) : [];
+  const files = attachments.flatMap((a) => a.files);
   // Measured here as well as on the server, whose stored values show after a reload.
   const started = performance.now();
   const replyStamp = () => ({ time: Date.now(), duration: performance.now() - started });
@@ -954,7 +970,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
         seen_turns: seenTurns,
         web_search: searchBtn.getAttribute("aria-pressed") === "true",
         reasoning_effort: effort || "none", // omitting it would leave thinking to the model's default
-        attachment_ids: attachments.length ? attachments.map(([key]) => key) : undefined,
+        attachment_ids: files.length ? files.map((f) => f.id) : undefined,
       }),
       signal: stream.controller.signal,
     });

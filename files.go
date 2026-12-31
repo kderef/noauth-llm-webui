@@ -22,6 +22,7 @@ type storedFile struct {
 	Name string `json:"name"`
 	Mime string `json:"mime"`
 	Size int    `json:"size"`
+	Doc  string `json:"doc,omitempty"` // for an image of a scanned page: the name of its PDF
 	data []byte // set while the file is only in memory, see attachUploads
 }
 
@@ -39,7 +40,7 @@ func attachUploads(req *chatRequest) error {
 		if !ok {
 			return fmt.Errorf("attachment %d not found or expired", i+1)
 		}
-		files = append(files, storedFile{ID: u.ID, Name: u.Name, Mime: u.Mime, Size: u.Size, data: u.Data})
+		files = append(files, storedFile{ID: u.ID, Name: u.Name, Mime: u.Mime, Size: u.Size, Doc: u.Doc, data: u.Data})
 	}
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role == "user" {
@@ -51,20 +52,28 @@ func attachUploads(req *chatRequest) error {
 }
 
 // oldImages returns the ids of images to leave out: all but the newest
-// maxHistoryImages, not counting against images in the last user message.
+// maxHistoryImages, not counting against images in the last user message. The pages
+// of a scanned PDF stay together: if the last page is sent, so are the others.
 func oldImages(msgs []message) map[string]bool {
 	old := map[string]bool{}
 	count, last := 0, true
+	keep := false // the previous image, so the one after this, is sent
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role != "user" {
 			continue
 		}
+		doc := "" // the PDF that the previous image is a page of
 		for j := len(msgs[i].Files) - 1; j >= 0; j-- {
 			f := msgs[i].Files[j]
 			if !isImageMime(f.Mime) {
 				continue
 			}
-			if count++; count > maxHistoryImages && !last {
+			if f.Doc == "" || f.Doc != doc {
+				keep = last || count < maxHistoryImages
+			}
+			doc = f.Doc
+			count++
+			if !keep {
 				old[f.ID] = true
 			}
 		}
@@ -99,6 +108,9 @@ func userContent(m message, old map[string]bool, read func(id string) ([]byte, e
 			}
 		}
 		if isImageMime(f.Mime) {
+			if f.Doc != "" {
+				addText(f.Name + ":") // so that the model knows the page numbers
+			}
 			parts = append(parts, map[string]any{
 				"type":      "image_url",
 				"image_url": map[string]string{"url": fmt.Sprintf("data:%s;base64,%s", f.Mime, base64.StdEncoding.EncodeToString(data))},

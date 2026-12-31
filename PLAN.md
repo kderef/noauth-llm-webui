@@ -97,7 +97,7 @@ omits the param when empty/invalid to avoid 400s.
 - **Thinking menu**: toggle per preflight result + show/hide rendered reasoning.
 - **File uploads**: FileReader → base64 JSON POST. Images sent upstream as `image_url` data
   URIs (useful if a vision model is selected); text files inlined as fenced blocks.
-  Caps ~2 MB/file; PDF/doc extraction deferred to v2.
+  Caps ~2 MB/file; PDFs are read in the browser (M6, see AGENTS.md).
 - **Rendering**: marked + highlight.js (lang label, copy button) + DOMPurify; reasoning in
   collapsible details; streaming markdown re-rendered per delta (throttled via rAF).
 - **Sidebar**: conversation list, new chat, delete; auto-title from first message.
