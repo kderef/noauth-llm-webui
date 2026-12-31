@@ -118,10 +118,10 @@ func (p *pageReader) note(text string) {
 	p.seen.WriteByte('\n')
 }
 
-// noteStep adds what a tool found. Calculated numbers are left out: the model
-// chose them, and a plain number can be an address. Weather has no addresses.
+// noteStep adds what a tool found on the web. Other tools are left out: the model
+// chose what they calculate, and a plain number can be an address.
 func (p *pageReader) noteStep(s toolStep) {
-	if !s.Failed && s.Name != calcToolName && s.Name != weatherToolName {
+	if !s.Failed && (s.Name == "web_search" || s.Name == fetchToolName) {
 		p.note(s.Result)
 	}
 }

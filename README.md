@@ -59,6 +59,9 @@ Ask about the weather now or in the next 10 days. Set `WEATHER_HOME` in `.env` t
 ### Calculator
 The model uses a built-in calculator for sums, so amounts and percentages don't depend on its own arithmetic. It always works, also with Search off. Open the "Calculated" line above a reply to see what was worked out.
 
+### Dates
+Ask for the days until something, someone's exact age, a week number, when an invoice is due, or the time in another country. Like the calculator, this always works, also with Search off. Working days are Monday to Friday; public holidays are not taken off.
+
 ### Project goals
 - [x] Reachable within my network through port 6969
 - [x] Web interface with a chat bar, model selection, thinking menu, and file uploading
@@ -68,5 +71,6 @@ The model uses a built-in calculator for sums, so amounts and percentages don't 
 - [x] Web search
 - [x] Calculator
 - [x] Weather
+- [x] Dates
 - [x] Runs as a Docker container
 

@@ -274,7 +274,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// Each round is one model call. The model may ask for tools, whose results go
 	// into the next round.
 	for round := 1; ; round++ {
-		tools, choice := []any{calcTool}, "auto"
+		tools, choice := []any{calcTool, dateTool}, "auto"
 		if searching {
 			tools = append(tools, searchTool, fetchTool, weatherTool)
 			if round == 1 {
@@ -365,7 +365,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 				"done": finished, "failed": step.Failed, "sources": step.Sources,
 				"duration_ms": step.DurationMS,
 			}
-			if step.Name == calcToolName {
+			if step.Name == calcToolName || step.Name == dateToolName {
 				event["result"] = step.Result // short, unlike pages and search results
 			}
 			sendEvent(w, "tool", map[string]any{"tool": event})

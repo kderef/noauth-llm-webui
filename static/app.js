@@ -326,6 +326,7 @@ const toolLabels = {
   web_search: { arg: "query", running: "Searching for", done: "Searched for", failed: "search failed" },
   fetch_url: { arg: "url", running: "Reading", done: "Read", failed: "could not be read" },
   calculate: { arg: "expression", running: "Calculating", done: "Calculated", failed: "calculation failed" },
+  date_calculator: { arg: "date", running: "Working out", done: "Worked out", failed: "could not be worked out" },
   get_weather: { arg: "place", running: "Checking the weather for", done: "Checked the weather for", failed: "no weather found" },
 };
 
@@ -349,6 +350,7 @@ function createSearchBlock() {
     } catch { /* cut-off arguments */ }
     if (step.name === "fetch_url") return value ? String(value).replace(/^https?:\/\//, "") : "a page";
     if (step.name === "calculate") return value ? String(value) : "a result";
+    if (step.name === "date_calculator") return "a date"; // the result says which
     if (step.name === "get_weather") return value ? String(value) : "home";
     return value ? `“${value}”` : "the web";
   };
@@ -358,6 +360,7 @@ function createSearchBlock() {
     const parts = [...new Set(worked.map(labelsOf))].map((labels) => {
       const [first, ...more] = worked.filter((s) => labelsOf(s) === labels);
       if (more.length && first.name === "fetch_url") return `${labels.done} ${more.length + 1} pages`;
+      if (more.length && first.name === "date_calculator") return `${labels.done} ${more.length + 1} dates`;
       return `${labels.done} ${subjectOf(first)}` + (more.length ? ` and ${more.length} more` : "");
     });
     return parts.map((p, i) => (i ? p[0].toLowerCase() + p.slice(1) : p)).join(", ");
@@ -379,7 +382,8 @@ function createSearchBlock() {
     else if (all.every((s) => s.failed)) {
       if (all.some((s) => s.name === "web_search")) label = "Web search failed ";
       else if (all.some((s) => s.name === "fetch_url")) label = "Page could not be read ";
-      else label = all.some((s) => s.name === "get_weather") ? "Weather check failed " : "Calculation failed ";
+      else if (all.some((s) => s.name === "get_weather")) label = "Weather check failed ";
+      else label = all.some((s) => s.name === "calculate") ? "Calculation failed " : "Date could not be worked out ";
     } else {
       label = `${summarize(all.filter((s) => !s.failed))} `;
     }
@@ -389,9 +393,10 @@ function createSearchBlock() {
 
     list.replaceChildren(...all.flatMap((step) => {
       const title = document.createElement("p");
-      title.textContent = subjectOf(step);
+      const dated = step.name === "date_calculator" && step.done && !step.failed;
+      title.textContent = dated ? step.result : subjectOf(step);
       if (step.name === "calculate" && step.done && !step.failed) title.append(` = ${step.result}`);
-      else if (step.done && !step.sources?.length) title.append(`: ${step.failed ? labelsOf(step).failed : "no results"}`);
+      else if (step.done && !dated && !step.sources?.length) title.append(`: ${step.failed ? labelsOf(step).failed : "no results"}`);
       if (step.duration_ms) title.append(` · ${formatDuration(step.duration_ms)}`);
       const links = document.createElement("ul");
       for (const { title, url } of step.sources || []) {

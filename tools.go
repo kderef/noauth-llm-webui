@@ -103,6 +103,36 @@ var calcTool = map[string]any{
 	},
 }
 
+const dateToolName = "date_calculator"
+
+// dateTool is offered in every turn, like the calculator.
+var dateTool = map[string]any{
+	"type": "function",
+	"function": map[string]any{
+		"name": dateToolName,
+		"description": "Current date and time, weekday and week number of a date, time between two dates (also ages and countdowns), " +
+			"a date some time earlier or later, and time zones. Use it for all of these instead of working them out yourself. " +
+			"Without arguments it gives the date and time now.",
+		"parameters": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"date": map[string]any{
+					"type": "string",
+					"description": "Start: 2027-03-14, 03-14 (the next one, for when no year is given), 2027-03-14 15:00, 15:00 (today), " +
+						"2027-W12 (Monday of that week), friday (the first after today), today or now. Left out: now",
+				},
+				"until": map[string]any{"type": "string", "description": "Second date, same formats: gives the time from date to this one. For the next Christmas: 12-25"},
+				"add": map[string]any{
+					"type":        "string",
+					"description": "Time to add to date, for example: 3 months, -10 days, 2 weeks 3 days, 5 workdays, 90 minutes",
+				},
+				"zone":    map[string]any{"type": "string", "description": "Time zone of the dates given, for example America/New_York. Left out: the user's own"},
+				"to_zone": map[string]any{"type": "string", "description": "Time zone to convert to. For 3 pm here in Tokyo time: date 15:00, to_zone Asia/Tokyo"},
+			},
+		},
+	},
+}
+
 const weatherToolName = "get_weather"
 
 // weatherTool goes with web search, since it also asks a service on the internet.
@@ -135,7 +165,7 @@ var directTool = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name": directToolName,
-		"description": "Answer without searching, calculating or checking the weather. Only for greetings, writing, code, settled history, " +
+		"description": "Answer without searching, calculating, working out dates or checking the weather. Only for greetings, writing, code, settled history, " +
 			"or questions about this conversation. Not for anything that may have changed in the past few years, " +
 			"and never for weather questions, even when no place is named.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{}},
@@ -172,7 +202,7 @@ func searchPrompt(now time.Time) string {
 
 // lastRoundNote is added to the final results, for upstream only. With just
 // tool_choice "none" the model writes a raw <tool_call> block as its answer.
-const lastRoundNote = "\n\n(Tool limit reached: no more searches, pages, weather or calculations in this reply. " +
+const lastRoundNote = "\n\n(Tool limit reached: no more searches, pages, weather, dates or calculations in this reply. " +
 	"Answer the user now from the results so far, and say what you could not confirm.)"
 
 // toolMessages turns finished steps into the upstream format: per round, one
@@ -240,6 +270,7 @@ func runTool(ctx context.Context, pages *pageReader, call toolCall) (result stri
 		Expression string `json:"expression"`
 		Place      string `json:"place"`
 		Country    string `json:"country"`
+		dateArgs
 	}
 	bad := json.Unmarshal([]byte(call.Arguments), &args) != nil
 	switch call.Name {
@@ -258,6 +289,12 @@ func runTool(ctx context.Context, pages *pageReader, call toolCall) (result stri
 			return "", nil, errors.New("calculate needs an expression")
 		}
 		result, err = calculate(args.Expression)
+		return result, nil, err
+	case dateToolName:
+		if bad {
+			return "", nil, errors.New("date_calculator takes text arguments only")
+		}
+		result, err = workOutDate(args.dateArgs, time.Now())
 		return result, nil, err
 	case weatherToolName:
 		if bad {

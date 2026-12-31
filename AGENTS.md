@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator and the weather tool are complete. **Next: M6, PDF uploads** (researched, no code yet), below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator, the weather tool and the date tool are complete. **Next: M6, PDF uploads** (researched, no code yet), below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -49,7 +49,7 @@ How it works:
 - **Page length:** 15,000 characters per page, 30,000 per reply. The latest reply keeps its pages in full in the history; for older ones upstream gets the first 1,500 (`clipOldPages`), the stored copy stays whole.
 - **`htmltext.go` is a hand-written tag reader**, because Go's HTML parser is not in the stdlib. It prefers `<main>` and drops menus. Pages that need JavaScript, PDFs and encodings other than UTF-8 and Western European give a clear error.
 - **A failed search is a tool result**, not a failed turn. SearXNG answers 200 with zero results when engines block it; `unresponsive_engines` tells that apart from "nothing found".
-- SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources, duration_ms}}`, sent before and after each call; `result` too, for `calculate` only.
+- SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources, duration_ms}}`, sent before and after each call; `result` too, for `calculate` and `date_calculator` only.
 
 Facts, tested on `qwen4-radiance`:
 
@@ -82,6 +82,16 @@ Facts, tested on `qwen4-radiance`:
 - Open-Meteo sometimes answers 503 for a moment, so each request is tried twice.
 - Tested on `qwen4-radiance`, thinking `none` and `low`: every question naming a town used it. With no town and no home set, it asked for one in 9 of 10 tries; once (`low`) it chose `answer_directly` and said it had no weather access. Haikus, sums and searches still went to the right tool.
 
+## Dates
+
+- `date_calculator` (`dates.go`) is offered in every turn, like `calculate`. With Search off it is the only way the model learns today's date.
+- `time/tzdata` is embedded, because the `scratch` image has no time zone files. "Here" is the server's time zone.
+- Plain days are kept in UTC, so clock changes can't shift them; only values with a time use a real zone. Adding months stops at the end of the month (31 January + 1 month = 28 February).
+- A date without a year (`12-25`) means the next one. Before the description said so, the model tried past years first.
+- The time difference is spelled out in the result ("6 hours behind"): from the two times alone the model once answered 10 am instead of 9.
+- `noteStep` now only accepts `web_search` and `fetch_url`, so results of new tools don't count as seen addresses.
+- Tested on `qwen4-35B-uncensored`, thinking `none` and `low`, Search on and off: right tool in 42 of 42 turns over 12 questions, including sums, haikus, searches and weather. After the changes above, 64 of 64 answers on countdowns and time zones were correct. With Search on and thinking `none` it may still count the days to a date it searched for by itself.
+
 ## Code layout
 
 | Path | Role |
@@ -91,18 +101,19 @@ Facts, tested on `qwen4-radiance`:
 | `tools.go` | `web_search` via SearXNG, tool definitions, system prompt, running calls and formatting them for upstream |
 | `fetch.go`, `htmltext.go` | `fetch_url`: address checks, download, limits; HTML to text |
 | `calc.go` | `calculate`: expression parser and number formatting |
+| `dates.go` | `date_calculator`: reading, moving and comparing dates, time zones |
 | `weather.go` | `get_weather`: finding the place, fetching and wording the forecast |
 | `files.go` | files sent with messages: storing, serving, and building the message content for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `weather_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 
 - `http://localhost:8000/v1`, OpenAI-compatible, Bearer key from the required `API_KEY` env var (server-side only; never commit it). Radiance v2.13.0, llama.cpp-style.
-- **Models** (last seen 2026-12-31): `qwen4-radiance` (resident, 65k ctx), `qwen4-iq3r-df2` (cold, 32k ctx). `muse15` is no longer listed. Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
+- **Models** (last seen 2026-12-31, the list changes often): `qwen4-35B-uncensored` (resident, 65k ctx), `qwen4-35B` (cold), `qwen3.8-27b`. `qwen4-radiance`, used for most tests in this file, was gone by the end of that day. `muse15` is no longer listed. Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
 - **Reasoning:** arrives as per-chunk `delta.reasoning_content` (mapped); `delta.reasoning` is a duplicate and ignored. No inline `<think>` tags; no `chat_template_kwargs`.
 - **Speed:** the chunk with `finish_reason` carries `timings` (`predicted_n` tokens including thinking, `predicted_ms`), without asking for usage. Summed over tool rounds. A stopped reply never gets them.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side, omitted when empty/invalid to avoid 400s.

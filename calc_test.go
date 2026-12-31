@@ -86,7 +86,7 @@ func TestCalculatorInChat(t *testing.T) {
 		t.Errorf("events:\n%s", out)
 	}
 	p := seen()
-	if len(p) != 2 || len(p[0]["tools"].([]any)) != 1 || p[0]["tool_choice"] != "auto" {
+	if len(p) != 2 || len(p[0]["tools"].([]any)) != 2 || p[0]["tool_choice"] != "auto" {
 		t.Fatalf("upstream calls = %v", p)
 	}
 	if strings.Contains(roles(p[0]), "system") {
