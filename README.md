@@ -62,6 +62,9 @@ The model uses a built-in calculator for sums, so amounts and percentages don't 
 ### Dates
 Ask for the days until something, someone's exact age, a week number, when an invoice is due, or the time in another country. Like the calculator, this always works, also with Search off. Working days are Monday to Friday; public holidays are not taken off.
 
+### Context ring
+The ring beside the Send button shows how much of the selected model's context the chat used at its last reply; hover over it for the numbers. It turns red from 80%. By then, a new chat is the better choice. It appears after the first reply.
+
 ### Project goals
 - [x] Reachable within my network through port 6969
 - [x] Web interface with a chat bar, model selection, thinking menu, and file uploading
@@ -72,5 +75,6 @@ Ask for the days until something, someone's exact age, a week number, when an in
 - [x] Calculator
 - [x] Weather
 - [x] Dates
+- [x] Shows how full the model's context is
 - [x] Runs as a Docker container
 

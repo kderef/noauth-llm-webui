@@ -165,6 +165,12 @@
   .send-btn { background: var(--warm); color: var(--on-warm); }
   .send-btn:hover { background: #f8c484; }
   .send-btn:disabled { background: var(--hover); color: var(--muted); }
+  /* how full the model's context is; takes over pushing Send to the right */
+  .context { width: 1.25rem; height: 1.25rem; margin-left: auto; margin-right: 0.35rem; flex-shrink: 0; transform: rotate(-90deg); }
+  .context:not([hidden]) ~ .round-btn { margin-left: 0; }
+  .context circle { fill: none; stroke: var(--line); stroke-width: 3; }
+  .context .used { stroke: var(--muted); transition: stroke-dasharray 0.3s; }
+  .context.nearly-full .used { stroke: var(--danger); }
   .stop-btn { background: var(--stop); color: #fff; }
   .stop-btn:hover { background: #c93a3f; }
 
@@ -219,6 +225,7 @@
   }
   @media (max-width: 480px) {
     .toolbar { gap: 0; }
+    #searchBtn { margin-right: 0.4rem; }
     .effort-menu { left: auto; right: 0; }
     /* the icons carry the meaning; keep the word for screen readers */
     .effort-word, .search-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -289,6 +296,9 @@
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9c-3-3-3.5-6-3.5-9s.5-6 3.5-9"/></svg>
         <span class="search-word">Search</span>
       </button>
+      <span id="context" role="img" class="context" hidden>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><circle class="used" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="0 100"/></svg>
+      </span>
       <button type="submit" id="send" class="round-btn send-btn" title="Send" aria-label="Send">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
       </button>

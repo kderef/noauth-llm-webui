@@ -105,12 +105,25 @@ type message struct {
 	// TokensPerSecond is the model's writing speed as reported upstream, thinking
 	// included. Unknown for a stopped reply. Stored only, not shown.
 	TokensPerSecond float64 `json:"tokens_per_second,omitempty"`
+	// ContextTokens is how much of the model's context was in use after the turn's
+	// last model call that reported it: the whole prompt plus what the model wrote.
+	ContextTokens int `json:"context_tokens,omitempty"`
 }
 
-// genTimings counts the tokens a model wrote and the time it spent on them.
+// genTimings counts the tokens a model read and wrote, and the time writing took.
 type genTimings struct {
 	Tokens int     `json:"predicted_n"`
 	MS     float64 `json:"predicted_ms"`
+	Prompt int     `json:"prompt_n"` // without the part reused from the cache
+	Cached int     `json:"cache_n"`
+}
+
+// contextTokens returns the context in use after the call, or 0 when unknown.
+func (g genTimings) contextTokens() int {
+	if g.Prompt+g.Cached <= 0 {
+		return 0
+	}
+	return g.Cached + g.Prompt + g.Tokens
 }
 
 // perSecond returns the speed rounded to one decimal, or 0 when unknown.
@@ -258,6 +271,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	var reply, reasoning strings.Builder // accumulated over all rounds for persistence
 	var steps []toolStep
 	var speed genTimings // summed over all rounds
+	contextTokens := 0   // of the latest round, whose prompt includes the earlier ones
 	// Thinking lasts from the first thought until text or a tool call follows. The
 	// browser times it by the same rule, so its number doesn't change on a reload.
 	var thinkingSince time.Time
@@ -342,6 +356,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		resp.Body.Close()
 		speed.Tokens += timings.Tokens
 		speed.MS += timings.MS
+		if n := timings.contextTokens(); n > 0 {
+			contextTokens = n
+			sendEvent(w, "context", map[string]any{"context_tokens": n})
+			flusher.Flush()
+		}
 		if streamErr != "" || len(calls) == 0 {
 			break
 		}
@@ -408,7 +427,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			answer := message{
 				Content: reply.String(), Reasoning: reasoning.String(), Steps: steps,
 				Time: finished, DurationMS: finished.Sub(started).Milliseconds(), TokensPerSecond: speed.perSecond(),
-				ReasoningMS: thinkingTime.Milliseconds(),
+				ReasoningMS: thinkingTime.Milliseconds(), ContextTokens: contextTokens,
 			}
 			if regenerate {
 				err = st.replaceReply(cid, convID, req.Model, req.RegenerateTurn, replaced, answer)

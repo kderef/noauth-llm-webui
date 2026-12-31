@@ -10,6 +10,7 @@ const effortMenu = document.getElementById("effortMenu");
 const searchBtn = document.getElementById("searchBtn");
 const modelHeat = document.getElementById("modelHeat");
 const modelHint = document.getElementById("modelHint");
+const contextRing = document.getElementById("context");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const sendBtn = document.getElementById("send");
@@ -32,6 +33,8 @@ const failedDrafts = new Map();
 // Chats (id, title, updated_at; newest first) as of the last successful list
 // request. The sidebar may show fewer of them while a search is active.
 let conversations = [];
+// Tokens of model context in use, by conversation id, as far as known.
+const contextTokens = new Map();
 // Bumped on every navigation so a slow response can't replace a newer choice.
 let navSeq = 0;
 // pending uploads: attachment_id -> {name, mime, blob}
@@ -250,6 +253,7 @@ function decorateCodeBlocks(container) {
 function applyModelStates(models) {
   for (const opt of modelSel.options) {
     const state = models.find((m) => m.id === opt.value)?.state;
+    opt.dataset.context = models.find((m) => m.id === opt.value)?.max_model_len || "";
     opt.dataset.state = !state ? "" : state === "cold" ? "cold" : "warm";
     opt.textContent = opt.value + (state === "cold" ? " (cold)" : "");
   }
@@ -263,6 +267,29 @@ function showModelState() {
   if (state === "warm") modelHint.textContent = `${opt.value} is loaded and ready.`;
   else if (state === "cold") modelHint.textContent = `${opt.value} is cold, so its first reply takes longer.`;
   else modelHint.textContent = "";
+  showContext();
+}
+
+// Fills the ring for the open chat and the selected model, whose limits differ.
+// Hidden when either number is unknown: a new chat, or one from before this was
+// stored.
+function showContext() {
+  const used = contextTokens.get(convId);
+  const limit = Number(modelSel.selectedOptions[0]?.dataset.context);
+  contextRing.hidden = !used || !limit;
+  if (contextRing.hidden) return;
+  const share = used / limit;
+  const percent = Math.round(share * 100);
+  contextRing.querySelector(".used").setAttribute("stroke-dasharray", `${Math.min(100, share * 100)} 100`);
+  contextRing.classList.toggle("nearly-full", share >= 0.8);
+  const label = `${percent < 1 ? "<1" : percent}% of the model's context used`;
+  contextRing.setAttribute("aria-label", label);
+  contextRing.title = `${label}\n${used.toLocaleString()} of ${limit.toLocaleString()} tokens`;
+}
+
+// The newest reply that has a count; a stopped one may not.
+function storedContextTokens(messages) {
+  return messages.findLast((m) => m.context_tokens)?.context_tokens;
 }
 
 // Using a model loads it (and may evict another), so states go stale. Leaves the
@@ -736,6 +763,7 @@ function updateComposer() {
   sendBtn.title = sendBtn.disabled ? "Waiting for uploads" : "Send";
   stopBtn.hidden = !streaming;
   document.body.classList.toggle("streaming", streaming);
+  showContext();
   markConvs();
 }
 
@@ -827,6 +855,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   let activitySince = 0;
   let thinkingTime = 0; // ms, without the thinking going on now
   let rawText = ""; // full accumulated markdown for the assistant message
+  const contextBefore = contextTokens.get(id);
   let streamError = null; // set when the server emits an in-stream error event
   let warning = null; // reply is complete, but the server could not save it
   let titlePending = false; // server is rewriting this thread's title in the background
@@ -933,6 +962,11 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
             streamError = String(delta.error);
             continue;
           }
+          if (delta.context_tokens) {
+            contextTokens.set(id, delta.context_tokens);
+            showContext();
+            continue;
+          }
           if (delta.warning) {
             warning = String(delta.warning);
             continue;
@@ -989,6 +1023,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
       });
     } else {
       // Nothing came back, so the server saved nothing: undo the send.
+      contextTokens.set(id, contextBefore);
       userDiv?.remove();
       assistantDiv.replaceWith(...replaced);
       cancelAnimationFrame(renderFrame);
@@ -1237,6 +1272,7 @@ async function loadConversation(id, { keepScroll = false } = {}) {
     const scrollTop = log.scrollTop;
     convId = conv.id;
     localStorage.setItem("last_conv_id", convId);
+    if (!live) contextTokens.set(id, storedContextTokens(conv.messages || [])); // else the stream knows better
     setHeaderTitle(conv.title); // derived first-message title; background rewrite syncs after the poll
     log.innerHTML = "";
     let prompt = null; // the user message a reply belongs to
