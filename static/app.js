@@ -603,8 +603,16 @@ async function watchForTitle(id) {
 }
 
 async function deleteConversation(id) {
-  if (!confirm("Delete this conversation?")) return;
+
   try {
+    // first check if the conversation to delete is empty
+    const conv = await fetch(`/api/conversations/${id}`, { method: "GET", headers: { "X-Client-ID": clientId } });
+    const convJson = await conv.json();
+    if ((convJson["messages"] || []).length > 0) {
+      if (!confirm("Delete this conversation?")) return;
+    }
+
+    // delete
     const res = await fetch(`/api/conversations/${id}`, { method: "DELETE", headers: { "X-Client-ID": clientId } });
     if (!res.ok && res.status !== 204) throw new Error(await apiError(res));
   } catch (e) {
