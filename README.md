@@ -74,6 +74,9 @@ Ask for the days until something, someone's exact age, a week number, when an in
 ### Context ring
 The ring beside the Send button (on phones: in the top bar) shows how much of the selected model's context the chat used at its last reply; click it for the numbers. It turns red from 80%. By then, a new chat is the better choice. It appears after the first reply.
 
+### People online
+The number at the bottom of the sidebar (on phones: in the top bar) shows how many people have the page open, you included. It counts browsers, so someone on both a phone and a laptop counts twice, and several tabs in one browser count once. Someone who leaves disappears within about two minutes.
+
 ### Project goals
 - [x] Reachable within my network through port 6969
 - [x] Web interface with a chat bar, model selection, thinking menu, and file uploading

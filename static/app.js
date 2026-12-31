@@ -321,6 +321,34 @@ function placeContext() {
 narrowScreen.addEventListener("change", placeContext);
 placeContext();
 
+// --- people online ---
+// Every open page reports itself and gets the count back. Polling rather than an
+// open stream: over plain HTTP a browser allows only 6 connections per site, and
+// a stream in every tab would use those up.
+const onlineLabel = document.getElementById("online");
+
+function placeOnline() {
+  if (narrowScreen.matches) document.getElementById("headerTitle").after(onlineLabel);
+  else document.getElementById("sidebar").append(onlineLabel);
+}
+narrowScreen.addEventListener("change", placeOnline);
+placeOnline();
+
+async function reportOnline() {
+  const res = await fetch("/api/online", { method: "POST", headers: { "X-Client-ID": clientId } }).catch(() => null);
+  const count = res?.ok ? (await res.json().catch(() => null))?.online : 0;
+  onlineLabel.hidden = !count; // unknown while the server can't be reached
+  if (!count) return;
+  onlineLabel.textContent = `${count} online`;
+  onlineLabel.title = count === 1 ? "Only you are online" : `${count} people online, including you`;
+}
+reportOnline();
+setInterval(reportOnline, 20000);
+// Phones pause pages in the background, so the number may be old.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) reportOnline();
+});
+
 // The newest reply that has a count; a stopped one may not.
 function storedContextTokens(messages) {
   return messages.findLast((m) => m.context_tokens)?.context_tokens;

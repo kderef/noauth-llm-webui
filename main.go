@@ -40,6 +40,7 @@ func newMux() http.Handler {
 	mux.HandleFunc("GET /healthz", handleHealth)
 	mux.HandleFunc("GET /api/models", handleModels)
 	mux.HandleFunc("POST /api/upload", handleUpload)
+	mux.HandleFunc("POST /api/online", newPresence().handleOnline)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		handleChat(w, r, st, envOr("API_BASE_URL", "http://localhost:8000/v1"), os.Getenv("API_KEY"))
 	})
@@ -93,6 +94,9 @@ func logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		lrw := &loggingResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(lrw, r)
+		if r.URL.Path == "/api/online" && lrw.status == http.StatusOK {
+			return // every open page sends these all the time
+		}
 		log.Printf("%s %s %d %s from %s", r.Method, r.URL.Path, lrw.status, time.Since(start).Round(time.Millisecond), remoteIP(r))
 	})
 }

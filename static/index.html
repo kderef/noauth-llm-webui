@@ -12,7 +12,7 @@
     color-scheme: dark;
     --bg: #151d1c; --side: #101716; --raised: #1e2927; --hover: #273431; --line: #2d3a37;
     --fg: #e4ebe8; --muted: #93a39e; --warm: #f0b267; --on-warm: #241705; --cold: #7fa9bd;
-    --danger: #f2958a; --stop: #e5484d; --link: #8fc7dd;
+    --online: #7cc492; --danger: #f2958a; --stop: #e5484d; --link: #8fc7dd;
     --column: 46rem; --gutter: 1.25rem; --tap: 2.25rem;
   }
   * { box-sizing: border-box; scrollbar-color: #40514c transparent; }
@@ -47,6 +47,13 @@
   .conv-item:hover .del, .conv-item:focus-within .del { opacity: 1; }
   .conv-item .del:hover { color: var(--danger); }
   @media (hover: none) { .conv-item .del { opacity: 1; } }
+
+  /* how many browsers have the page open; app.js moves it to the top bar on
+     narrow screens */
+  .online { display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0; padding: 0 0.75rem; font-size: 0.8rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .online::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--online); }
+  header .online { margin-left: auto; padding: 0; }
+  header .online:not([hidden]) ~ .context { margin-left: 0; }
 
   /* chat column */
   #chatCol { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -255,6 +262,7 @@
   </button>
   <input type="search" id="convSearch" placeholder="Search chats" aria-label="Search chats by title" autocomplete="off" hidden>
   <nav id="convList" aria-label="Past chats"></nav>
+  <div id="online" class="online" hidden></div>
 </aside>
 <div id="chatCol">
 <header>
