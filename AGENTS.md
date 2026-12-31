@@ -233,7 +233,8 @@ The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so t
 - [x] `wake.go`: sending a message wakes the PC. Tested with containers and a stand-in for the PC; **not yet on the NAS or with the real PC**, which needs `nas/deploy.sh`.
 - [x] The app runs on the NAS as a Container Manager project, over HTTP (2026-12-31); chats are saved.
 - [x] Caddy runs there on 8443 with a valid certificate (2026-12-31).
-- [ ] An address without a port, through DSM's reverse proxy (chosen by the user): 443 to `localhost:6969`, 80 to Caddy on 8080, which redirects to HTTPS. Caddy keeps renewing the certificate, but DSM needs its own copy, imported by hand for now (the first one ends 2027-03-31). Replies carry `X-Accel-Buffering: no`, or DSM's nginx could hold them back. A new port means new client ids, so empty chat lists.
+- [x] An address without a port, through DSM's reverse proxy (chosen by the user, live since 2026-12-31): 443 to `localhost:6969`, 80 to Caddy on 8080, which redirects to HTTPS. Checked from the PC: certificate, redirect, and replies streaming piece by piece.
+- [ ] Renewing DSM's copy of the certificate, which was imported by hand and ends 2027-03-31. Caddy renews only its own copy. Replies carry `X-Accel-Buffering: no`, or DSM's nginx could hold them back; nginx removes that header itself, so look for it on port 6969.
 
 Facts:
 
