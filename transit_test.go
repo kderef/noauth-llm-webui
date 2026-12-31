@@ -91,6 +91,7 @@ func TestTransitTime(t *testing.T) {
 		"9:00":                      "2027-01-01 09:00",
 		"today 09:00":               "2026-12-31 09:00",
 		"tomorrow 08:30":            "2027-01-01 08:30",
+		"Morgen 08:30":              "2027-01-01 08:30",
 		"Friday 08:30":              "2027-01-01 08:30",
 		"saturday":                  "2027-01-02 09:00",
 		"2027-07-01 08:30":          "2027-07-01 08:30",
@@ -175,11 +176,36 @@ func TestTransitHome(t *testing.T) {
 		t.Errorf("without a home: %v", err)
 	}
 	t.Setenv("TRANSIT_HOME", "Utrecht")
-	if _, _, err := publicTransport(t.Context(), transitArgs{From: "unknown", To: "Utrecht"}, transitNow); err == nil || !strings.Contains(err.Error(), "are the same") {
+	if _, _, err := publicTransport(t.Context(), transitArgs{From: "unknown", To: "Utrecht"}, transitNow); err == nil || !strings.Contains(err.Error(), "is the destination itself") {
 		t.Errorf("journey to its own start: %v", err)
 	}
 	if got, _, err := publicTransport(t.Context(), transitArgs{}, transitNow); err != nil || !strings.HasPrefix(got, "The user named no starting point") || len(*asked) != 1 {
 		t.Errorf("home = %q, %v", got, err)
+	}
+}
+
+func TestTransitToolKnowsHome(t *testing.T) {
+	for home, want := range map[string]string{"": "leave from: unknown", "Domplein 1": "leave from: home"} {
+		t.Setenv("TRANSIT_HOME", home)
+		if got := fmt.Sprint(transitTool()); !strings.Contains(got, want) || strings.Contains(got, "Domplein") {
+			t.Errorf("home %q: %s", home, got)
+		}
+	}
+}
+
+func TestTransitStartIsDestination(t *testing.T) {
+	asked := fakeTransit(t, map[string]string{
+		"Utrecht": townJSON + "," + stationJSON, "Utrecht Centraal": strings.Replace(stationJSON, `"uc"`, `"uc2"`, 1), "Domplein": addressJSON,
+	}, `{"itineraries":[]}`)
+	args := transitArgs{From: "Utrecht", To: "Utrecht Centraal", Line: "bus"}
+	t.Setenv("TRANSIT_HOME", "")
+	if _, _, err := publicTransport(t.Context(), args, transitNow); err == nil || !strings.Contains(err.Error(), "ask them") {
+		t.Errorf("without a home: %v", err)
+	}
+	t.Setenv("TRANSIT_HOME", "Domplein")
+	got, _, err := publicTransport(t.Context(), args, transitNow)
+	if err != nil || len(*asked) != 1 || (*asked)[0].Get("fromPlace") != "52.1,5.2" || !strings.Contains(got, "was the destination itself") {
+		t.Errorf("with a home: %v, asked %v\n%s", err, *asked, got)
 	}
 }
 

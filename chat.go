@@ -290,7 +290,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	for round := 1; ; round++ {
 		tools, choice := []any{calcTool, dateTool}, "auto"
 		if searching {
-			tools = append(tools, searchTool, fetchTool, weatherTool, transitTool)
+			tools = append(tools, searchTool, fetchTool, weatherTool, transitTool())
 			if round == 1 {
 				tools, choice = append(tools, directTool), "required"
 			}

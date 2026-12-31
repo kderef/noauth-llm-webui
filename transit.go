@@ -165,6 +165,9 @@ type transitDeparture struct {
 	Alerts        []transitNotice `json:"alerts"`
 }
 
+// transitHome is where journeys start when the user names no starting point.
+func transitHome() string { return strings.TrimSpace(envOr("TRANSIT_HOME", "")) }
+
 // publicTransport plans a journey, or without a destination lists departures.
 func publicTransport(ctx context.Context, args transitArgs, now time.Time) (string, []source, error) {
 	ctx, cancel := context.WithTimeout(ctx, transitTimeout)
@@ -173,6 +176,9 @@ func publicTransport(ctx context.Context, args transitArgs, now time.Time) (stri
 		if *s = strings.TrimSpace(*s); len(*s) > 200 {
 			return "", nil, errors.New("the arguments are too long")
 		}
+	}
+	if _, ok := vehicleModes[strings.ToLower(args.Line)]; ok {
+		args.Line = "" // a kind of vehicle is no line
 	}
 	modes := vehicleModes[strings.ToLower(args.Vehicle)]
 	if args.Vehicle != "" && modes == "" {
@@ -184,7 +190,7 @@ func publicTransport(ctx context.Context, args transitArgs, now time.Time) (stri
 		args.From = ""
 	}
 	if args.From == "" {
-		if args.From = strings.TrimSpace(envOr("TRANSIT_HOME", "")); args.From == "" {
+		if args.From = transitHome(); args.From == "" {
 			return "", nil, errors.New("the starting point is not known; don't guess, ask the user where they leave from")
 		}
 		note = "The user named no starting point, so this is from their usual one.\n"
@@ -210,8 +216,20 @@ func publicTransport(ctx context.Context, args transitArgs, now time.Time) (stri
 		if to, err = findSpot(ctx, args.To); err != nil {
 			return "", nil, fmt.Errorf("destination: %w", err)
 		}
-		if to.param() == from.param() { // what a made-up starting point often is
-			return "", nil, errors.New("the starting point and destination are the same; if the user did not say where they leave from, ask them")
+		// The model often fills in the destination's own town when the user names no
+		// starting point: from Enschede to Enschede Centraal.
+		if samePlace(from, to, args) {
+			err := errors.New("the starting point and destination are the same; if the user did not say where they leave from, ask them")
+			if transitHome() == "" {
+				return "", nil, err
+			}
+			if from, err = findSpot(ctx, transitHome()); err != nil {
+				return "", nil, fmt.Errorf("starting point: %w", err)
+			}
+			if samePlace(from, to, transitArgs{}) {
+				return "", nil, errors.New("the user's usual starting point is the destination itself")
+			}
+			note += "The starting point given was the destination itself, so this is from the user's usual one.\n"
 		}
 		text, err = journeys(ctx, from, to, modes, when, args.ArriveBy, now)
 	}
@@ -219,6 +237,11 @@ func publicTransport(ctx context.Context, args transitArgs, now time.Time) (stri
 		return "", nil, err
 	}
 	return note + text, []source{transitSource}, nil
+}
+
+func samePlace(from, to spot, args transitArgs) bool {
+	return from.param() == to.param() ||
+		args.From != "" && startsWithWord(args.To, args.From) && from.metresTo(to) < 500
 }
 
 func zoneOr(name string, fallback *time.Location) *time.Location {
@@ -230,12 +253,21 @@ func zoneOr(name string, fallback *time.Location) *time.Location {
 	return fallback
 }
 
+// dutchDays are here because the model sometimes copies the user's word.
+var dutchDays = map[string]string{
+	"nu": "now", "vandaag": "today", "vanavond": "today", "morgen": "tomorrow", "maandag": "monday", "dinsdag": "tuesday",
+	"woensdag": "wednesday", "donderdag": "thursday", "vrijdag": "friday", "zaterdag": "saturday", "zondag": "sunday",
+}
+
 // travelTime reads a time, or a day with or without one. A time alone that has
 // passed means tomorrow. assumed reports that only a day was given.
 func travelTime(s string, now time.Time) (t time.Time, assumed bool, err error) {
 	bad := errors.New("unreadable time; write 15:00, tomorrow 15:00, friday 15:00 or 2027-03-14 15:00, or leave it out for now")
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t.In(now.Location()), false, nil
+	}
+	if first, rest, _ := strings.Cut(s, " "); dutchDays[strings.ToLower(first)] != "" {
+		s = strings.TrimSpace(dutchDays[strings.ToLower(first)] + " " + rest)
 	}
 	day, clock := s, ""
 	if i := strings.LastIndexAny(s, " T"); i >= 0 && strings.Contains(s[i:], ":") {

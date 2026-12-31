@@ -162,35 +162,42 @@ const transitToolName = "get_public_transport"
 
 // transitTool goes with web search, like the weather. The starting point is required
 // but may be "unknown": when it could be left out, the model often made one up.
-var transitTool = map[string]any{
-	"type": "function",
-	"function": map[string]any{
-		"name": transitToolName,
-		"description": "Public transport (train, bus, tram, metro, ferry) in the Netherlands and much of Europe, with live delays, platforms and disruptions. " +
-			"With a destination it plans the journey, without one it lists the next departures from a stop.",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"from": map[string]any{
-					"type": "string",
-					"description": "Starting point: a stop or station with its town, a town, or a street and town. " +
-						"Must come from the user. If they did not say where they leave from: unknown",
+// With a home set it is told so, or it asks the user instead of using it.
+func transitTool() map[string]any {
+	otherwise := "unknown"
+	if transitHome() != "" {
+		otherwise = "home (their address is set, so don't ask). The place they want to go to is never from, but to"
+	}
+	return map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name": transitToolName,
+			"description": "Public transport (train, bus, tram, metro, ferry) in the Netherlands and much of Europe, with live delays, platforms and disruptions. " +
+				"With a destination it plans the journey, without one it lists the next departures from a stop.",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"from": map[string]any{
+						"type": "string",
+						"description": "Starting point: a stop or station with its town, a town, or a street and town. " +
+							"Must come from the user. If they did not say where they leave from: " + otherwise,
+					},
+					"to": map[string]any{"type": "string", "description": "Destination, written the same way. Leave out for a list of departures"},
+					"time": map[string]any{
+						"type":        "string",
+						"description": "15:00, tomorrow 15:00, friday 15:00 or 2027-03-14 15:00. Left out: now",
+					},
+					"arrive_by": map[string]any{"type": "boolean", "description": "true if time is when the user must be there"},
+					"line":      map[string]any{"type": "string", "description": "Only for departures: one line, for example 8"},
+					"vehicle": map[string]any{
+						"type": "string", "enum": []string{"train", "metro", "tram", "bus", "ferry"},
+						"description": "Only if the user wants just this kind",
+					},
 				},
-				"to": map[string]any{"type": "string", "description": "Destination, written the same way. Leave out for a list of departures"},
-				"time": map[string]any{
-					"type":        "string",
-					"description": "15:00, tomorrow 15:00, friday 15:00 or 2027-03-14 15:00. Left out: now",
-				},
-				"arrive_by": map[string]any{"type": "boolean", "description": "true if time is when the user must be there"},
-				"line":      map[string]any{"type": "string", "description": "Only for departures: one line, for example 8"},
-				"vehicle": map[string]any{
-					"type": "string", "enum": []string{"train", "metro", "tram", "bus", "ferry"},
-					"description": "Only if the user wants just this kind",
-				},
+				"required": []string{"from"},
 			},
-			"required": []string{"from"},
 		},
-	},
+	}
 }
 
 // directTool is offered next to the other tools in the first round, where the model must
