@@ -67,10 +67,13 @@ type chatRequest struct {
 	ConversationID  string    `json:"conversation_id,omitempty"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
 	AttachmentIDs   []string  `json:"attachment_ids,omitempty"`
-	// RegenerateTurn asks for a new reply to the last stored user message instead
-	// of adding a turn; Messages is ignored. It is that message's 1-based number,
-	// so a browser with an outdated view can't replace a reply it hasn't seen.
+	// RegenerateTurn asks for a new reply to a stored user message, by its 1-based
+	// number, instead of adding a turn; Messages is ignored. Everything after that
+	// message is replaced.
 	RegenerateTurn int `json:"regenerate_turn,omitempty"`
+	// SeenTurns is how many user messages the browser shows, so that an outdated
+	// view can't drop turns the user hasn't seen. 0 means RegenerateTurn is the last.
+	SeenTurns int `json:"seen_turns,omitempty"`
 	// WebSearch lets the model search the web and read pages before it answers.
 	WebSearch bool `json:"web_search,omitempty"`
 }
@@ -155,7 +158,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// server-side so upstream always sees the full thread.
 	var history []any
 	var pages pageReader
-	var oldReply message // the reply being regenerated
+	var replaced []message // the reply being regenerated and all that follows it
 	isNewConv := false
 	existed := false // lets the save tell "first turn" apart from "deleted mid-stream"
 	if regenerate && !persist {
@@ -166,13 +169,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		if conv, ok := st.load(cid, convID); ok {
 			existed = true
 			if regenerate {
-				if reason := cannotRegenerate(conv.Messages, req.RegenerateTurn); reason != "" {
+				if reason := cannotRegenerate(conv.Messages, req.RegenerateTurn, req.SeenTurns); reason != "" {
 					http.Error(w, fmt.Sprintf(`{"error":%q}`, reason), http.StatusConflict)
 					return
 				}
-				last := len(conv.Messages) - 1
-				oldReply = conv.Messages[last]
-				conv.Messages = conv.Messages[:last]
+				end := turnEnd(conv.Messages, req.RegenerateTurn)
+				conv.Messages, replaced = conv.Messages[:end], conv.Messages[end:]
 			}
 			for i, m := range conv.Messages {
 				if m.Role == "user" {
@@ -344,7 +346,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			var err error
 			answer := message{Content: reply.String(), Reasoning: reasoning.String(), Steps: steps}
 			if regenerate {
-				err = st.replaceLastReply(cid, convID, req.Model, req.RegenerateTurn, oldReply, answer)
+				err = st.replaceReply(cid, convID, req.Model, req.RegenerateTurn, replaced, answer)
 			} else {
 				// Persist only the new user messages + this reply; history is already on disk.
 				err = st.appendTurn(cid, convID, req.Model, req.Messages, answer, existed)
@@ -452,18 +454,34 @@ func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (ca
 }
 
 // cannotRegenerate explains why the reply to user message number turn can't be
-// redone, or returns "" when it can: it must be the last turn, have a reply, and
-// have been sent without images. Older records lack the LostImages mark, but a
-// message without text can only have been images.
-func cannotRegenerate(msgs []message, turn int) string {
-	n := len(msgs)
-	if countUserMessages(msgs) != turn || n < 2 || msgs[n-1].Role != "assistant" || msgs[n-2].Role != "user" {
+// redone, or returns "" when it can: the browser must have seen every turn (see
+// SeenTurns), and the message must have been sent without images. Older records
+// lack the LostImages mark, but a message without text can only have been images.
+func cannotRegenerate(msgs []message, turn, seen int) string {
+	if seen == 0 {
+		seen = turn
+	}
+	end := turnEnd(msgs, turn)
+	if end < 0 || countUserMessages(msgs) != seen {
 		return "this chat changed since it was opened; reopen it and try again"
 	}
-	if msgs[n-2].LostImages || contentToString(msgs[n-2].Content) == "" {
+	if msgs[end-1].LostImages || contentToString(msgs[end-1].Content) == "" {
 		return "the images sent with this message are no longer available; send it again instead"
 	}
 	return ""
+}
+
+// turnEnd returns the index just after user message number turn, where its reply
+// belongs, or -1 when there is no such message.
+func turnEnd(msgs []message, turn int) int {
+	for i, m := range msgs {
+		if m.Role == "user" {
+			if turn--; turn == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 func countUserMessages(msgs []message) int {

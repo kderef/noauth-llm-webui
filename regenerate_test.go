@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -77,6 +78,49 @@ func TestRegenerateKeepsOldReplyUntilTextArrives(t *testing.T) {
 	}
 }
 
+func TestRegenerateEarlierTurn(t *testing.T) {
+	earlier := regenBody(1)[:len(regenBody(1))-1] + `,"seen_turns":%d}`
+	cases := map[string]struct {
+		sse  string
+		seen int
+		want []string
+	}{
+		"complete":      {goodSSE, 2, []string{"q1", "new reply"}},
+		"failed":        {`data: {"error":"boom"}` + "\n\n", 2, []string{"q1", "a1", "q2", "a2"}},
+		"outdated view": {goodSSE, 3, []string{"q1", "a1", "q2", "a2"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			st := seedChat(t, message{Content: "q2"})
+			url := streamUpstream(t, tc.sse, false).URL
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handleChat(w, r, st, url, "k") })
+			w := doChat(t, h, fmt.Sprintf(earlier, tc.seen), testClientID)
+			if refused := w.Code == http.StatusConflict; refused != (tc.seen != 2) {
+				t.Errorf("status = %d (%s)", w.Code, w.Body)
+			}
+			var got []string
+			for _, m := range storedMessages(t, st) {
+				got = append(got, contentToString(m.Content))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("stored messages = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A turn whose reply came back empty is stored as a lone user message.
+func TestRegenerateTurnWithoutReply(t *testing.T) {
+	st := &store{dataDir: t.TempDir()}
+	if err := st.save(testClientID, &conversation{ID: testConvID, Title: "Kept", Messages: []message{{Role: "user", Content: "q1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	chatOnce(t, st, streamUpstream(t, goodSSE, false).URL, regenBody(1))
+	if msgs := storedMessages(t, st); len(msgs) != 2 || msgs[1].Content != "new reply" {
+		t.Errorf("stored messages = %+v", msgs)
+	}
+}
+
 func TestRegenerateRefusals(t *testing.T) {
 	cases := map[string]struct {
 		last message
@@ -101,14 +145,14 @@ func TestRegenerateRefusals(t *testing.T) {
 	}
 }
 
-func TestReplaceLastReplyDetectsChanges(t *testing.T) {
+func TestReplaceReplyDetectsChanges(t *testing.T) {
 	st := seedChat(t, message{Content: "q2"})
-	old := storedMessages(t, st)[3]
-	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, message{Content: "first"}); err != nil {
+	old := storedMessages(t, st)[3:]
+	if err := st.replaceReply(testClientID, testConvID, "m", 2, old, message{Content: "first"}); err != nil {
 		t.Fatal(err)
 	}
 	// A second tab that started from the same old reply loses.
-	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, message{Content: "second"}); !errors.Is(err, errReplyChanged) {
+	if err := st.replaceReply(testClientID, testConvID, "m", 2, old, message{Content: "second"}); !errors.Is(err, errReplyChanged) {
 		t.Errorf("err = %v, want errReplyChanged", err)
 	}
 	if msgs := storedMessages(t, st); msgs[3].Content != "first" {
@@ -117,7 +161,7 @@ func TestReplaceLastReplyDetectsChanges(t *testing.T) {
 	if err := st.delete(testClientID, testConvID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, message{Content: "x"}); !errors.Is(err, errNoConversation) {
+	if err := st.replaceReply(testClientID, testConvID, "m", 2, old, message{Content: "x"}); !errors.Is(err, errNoConversation) {
 		t.Errorf("deleted chat: err = %v", err)
 	}
 }

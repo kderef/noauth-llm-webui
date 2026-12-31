@@ -123,35 +123,60 @@ async function copyText(text) {
   }
 }
 
-function createCopyButton(label, text) {
+const icons = Object.fromEntries(
+  Object.entries({
+    copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+    check: '<path d="m5 13 4 4L19 7"/>',
+    cross: '<path d="M6 6l12 12M18 6 6 18"/>',
+    regenerate: '<path d="M20 11a8 8 0 0 0-14.9-3L3 11"/><path d="M3 5v6h6"/><path d="M4 13a8 8 0 0 0 14.9 3l2.1-3"/><path d="M21 19v-6h-6"/>',
+  }).map(([name, shapes]) => [
+    name,
+    `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shapes}</svg>`,
+  ]),
+);
+
+// The label is the tooltip and what screen readers say.
+function setIcon(btn, icon, label) {
+  btn.innerHTML = icons[icon];
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+}
+
+function createIconButton(icon, label, onClick) {
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = "copy-btn";
-  btn.textContent = label;
-  btn.addEventListener("click", async () => {
-    btn.textContent = (await copyText(text)) ? "Copied!" : "Copy failed";
-    setTimeout(() => (btn.textContent = label), 1500);
+  btn.className = "icon-btn";
+  setIcon(btn, icon, label);
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function createCopyButton(label, text) {
+  let timer = 0;
+  const btn = createIconButton("copy", label, async () => {
+    if (await copyText(text)) setIcon(btn, "check", "Copied");
+    else setIcon(btn, "cross", "Copy failed");
+    clearTimeout(timer);
+    timer = setTimeout(() => setIcon(btn, "copy", label), 1500);
   });
   return btn;
 }
 
-// Row under a finished reply. Copies the original markdown (trimmed, as stored),
-// without reasoning.
-// Add it after the last render: rendering replaces everything in the message.
-// CSS shows "Regenerate" on the chat's last reply only.
-function appendReplyActions(div, text, canRegenerate) {
+// Row under a message. Copies the original markdown (trimmed, as stored), without
+// reasoning.
+// Add it to a reply after the last render: rendering replaces everything in it.
+// CSS hides "regenerate" while this chat is streaming or the AI server is down.
+function appendActions(div, text, canRegenerate) {
   const row = document.createElement("div");
-  row.className = "reply-actions";
-  row.append(createCopyButton("Copy reply", text.trim()));
+  row.className = "actions";
+  if (text.trim()) row.append(createCopyButton("Copy message", text.trim()));
   if (canRegenerate) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "copy-btn regenerate";
-    btn.textContent = "Regenerate";
-    btn.addEventListener("click", () => regenerate(div));
+    const label = div.classList.contains("user") ? "Regenerate the reply to this message" : "Regenerate this reply";
+    const btn = createIconButton("regenerate", label, () => regenerate(div));
+    btn.classList.add("regenerate");
     row.append(btn);
   }
-  div.append(row);
+  if (row.hasChildNodes()) div.append(row);
 }
 
 // Adds copy buttons and highlights code blocks in a freshly rendered element.
@@ -168,7 +193,7 @@ function decorateCodeBlocks(container) {
     const langEl = document.createElement("span");
     const match = code.className.match(/language-(\S+)/);
     langEl.textContent = match ? match[1] : "";
-    header.append(langEl, createCopyButton("Copy", code.textContent));
+    header.append(langEl, createCopyButton("Copy code", code.textContent));
     const wrap = document.createElement("div");
     wrap.className = "code-block";
     pre.parentNode.insertBefore(wrap, pre);
@@ -333,7 +358,11 @@ function appendMsg(role, text, { reasoning, steps, canRegenerate } = {}) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   if (role === "user") {
-    div.textContent = text;
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = text || "(attachments only)";
+    div.append(bubble);
+    appendActions(div, text, canRegenerate);
   } else {
     // Content first, then prepend the reasoning block above it — assigning
     // innerHTML would clobber children added before it.
@@ -345,7 +374,7 @@ function appendMsg(role, text, { reasoning, steps, canRegenerate } = {}) {
       div.prepend(search.details);
     }
     if (reasoning) div.prepend(createStoredReasoningBlock(reasoning));
-    if (role === "assistant" && text) appendReplyActions(div, text, canRegenerate);
+    if (role === "assistant" && text) appendActions(div, text, canRegenerate);
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -463,6 +492,7 @@ function updateComposer() {
   const streaming = streams.has(convId);
   sendBtn.hidden = streaming;
   stopBtn.hidden = !streaming;
+  document.body.classList.toggle("streaming", streaming);
   markConvs();
 }
 
@@ -503,23 +533,38 @@ async function sendMessage(e) {
   streamReply(id, { content, attachments });
 }
 
-// Asks for a new reply to the last message. The old one comes back if the new
-// one fails before any text arrives (the server keeps it until then too).
-function regenerate(oldDiv) {
-  if (!streams.has(convId) && !serverOffline) streamReply(convId, { oldDiv });
+// Asks for a new reply to a user message, or in place of a reply. A chat is one
+// line of turns, so everything after that point goes.
+function regenerate(div) {
+  if (streams.has(convId) || serverOffline) return;
+  const userDivs = [...log.querySelectorAll(".msg.user")];
+  while (div && !div.classList.contains("user")) div = div.previousElementSibling;
+  const turn = userDivs.indexOf(div) + 1;
+  if (!turn) return;
+  if (turn < userDivs.length && !confirm("Regenerate this reply? All messages after it will be deleted.")) return;
+  streamReply(convId, { regenerateTurn: turn });
 }
 
-// Runs one turn: a new prompt, or another go at the last one when oldDiv (the
-// reply to replace) is given.
-async function streamReply(id, { content = "", attachments = [], oldDiv = null }) {
-  // The server refuses if this is no longer the chat's last user message.
-  const regenerateTurn = oldDiv ? log.querySelectorAll(".msg.user").length : undefined;
-  while (oldDiv?.nextSibling) oldDiv.nextSibling.remove(); // notices from an earlier attempt
-  const userDiv = oldDiv ? null : appendMsg("user", content || "(attachments only)");
+// Removes and returns everything on screen after user message number turn.
+function cutAfterTurn(turn) {
+  const nodes = [...log.children];
+  const cut = nodes.slice(nodes.indexOf(log.querySelectorAll(".msg.user")[turn - 1]) + 1);
+  for (const node of cut) node.remove();
+  return cut;
+}
+
+// Runs one turn: a new prompt, or another go at user message number regenerateTurn.
+// What that replaces comes back if the new reply fails before any text arrives
+// (the server keeps it until then too).
+async function streamReply(id, { content = "", attachments = [], regenerateTurn }) {
+  // The server refuses if the chat has turns this page doesn't show.
+  const seenTurns = regenerateTurn && log.querySelectorAll(".msg.user").length;
+  // Notices from an earlier attempt are not worth restoring.
+  const replaced = regenerateTurn ? cutAfterTurn(regenerateTurn).filter((n) => !n.classList.contains("error")) : [];
   // Images aren't stored, so a reply to them can't be redone.
   const canRegenerate = !attachments.some(([, info]) => info.is_image);
+  const userDiv = regenerateTurn ? null : appendMsg("user", content, { canRegenerate });
   const assistantDiv = appendMsg("assistant", "");
-  oldDiv?.remove();
   let loadingEl = createLoadingIndicator();
   assistantDiv.appendChild(loadingEl);
   log.scrollTop = log.scrollHeight;
@@ -539,7 +584,7 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
   let warning = null; // reply is complete, but the server could not save it
   let titlePending = false; // server is rewriting this thread's title in the background
 
-  const stream = { controller: new AbortController(), nodes: userDiv ? [userDiv, assistantDiv] : [assistantDiv], replacing: !!oldDiv, reattached: false, deleted: false };
+  const stream = { controller: new AbortController(), nodes: userDiv ? [userDiv, assistantDiv] : [assistantDiv], regenerateTurn, reattached: false, deleted: false };
   streams.set(id, stream);
   updateComposer(); // show Stop immediately, before the first token
 
@@ -585,8 +630,9 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
       body: JSON.stringify({
         model: modelSel.value,
         conversation_id: id,
-        messages: oldDiv ? undefined : [{ role: "user", content }],
+        messages: regenerateTurn ? undefined : [{ role: "user", content }],
         regenerate_turn: regenerateTurn,
+        seen_turns: seenTurns,
         web_search: searchBtn.getAttribute("aria-pressed") === "true",
         reasoning_effort: effort || "none", // omitting it would leave thinking to the model's default
         attachment_ids: attachments.length ? attachments.map(([key]) => key) : undefined,
@@ -667,12 +713,13 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
       }
     }
     if (streamError) throw new Error(streamError);
-    if (oldDiv && !rawText.trim()) throw new Error("The new reply was empty, so the old one was kept.");
+    if (regenerateTurn && !rawText.trim()) throw new Error("The new reply was empty, so the old one was kept.");
 
     keepingScroll(() => {
       renderAssistant(); // final render without further throttling
       if (warning) appendStreamNotice(assistantDiv, warning);
-      if (rawText) appendReplyActions(assistantDiv, rawText, canRegenerate && !warning);
+      if (rawText) appendActions(assistantDiv, rawText, canRegenerate && !warning);
+      if (warning) userDiv?.querySelector(".regenerate")?.remove(); // the server doesn't have it
     });
   } catch (e) {
     aborted = e.name === "AbortError";
@@ -681,13 +728,12 @@ async function streamReply(id, { content = "", attachments = [], oldDiv = null }
       keepingScroll(() => {
         renderAssistant();
         if (!aborted) appendStreamNotice(assistantDiv, `Error: ${e.message}`);
-        appendReplyActions(assistantDiv, rawText, canRegenerate);
+        appendActions(assistantDiv, rawText, canRegenerate);
       });
     } else {
       // Nothing came back, so the server saved nothing: undo the send.
       userDiv?.remove();
-      if (oldDiv) assistantDiv.replaceWith(oldDiv);
-      else assistantDiv.remove();
+      assistantDiv.replaceWith(...replaced);
       cancelAnimationFrame(renderFrame);
       if (!stream.deleted) {
         failedDrafts.set(id, { content, attachments, error: aborted ? null : e.message });
@@ -935,18 +981,18 @@ async function loadConversation(id, { keepScroll = false } = {}) {
     localStorage.setItem("last_conv_id", convId);
     setHeaderTitle(conv.title); // derived first-message title; background rewrite syncs after the poll
     log.innerHTML = "";
-    let prev = null;
+    let prompt = null; // the user message a reply belongs to
     for (const m of conv.messages || []) {
+      if (m.role === "user") prompt = m;
       appendMsg(m.role, String(m.content ?? ""), {
         reasoning: m.reasoning ? String(m.reasoning) : undefined,
         steps: m.steps,
         // Same rule as the server: not when the prompt had images.
-        canRegenerate: prev?.role === "user" && !!prev.content && !prev.lost_images,
+        canRegenerate: !!prompt?.content && !prompt.lost_images,
       });
-      prev = m;
     }
     if (live) {
-      if (live.replacing) log.lastChild?.remove(); // the reply being regenerated
+      if (live.regenerateTurn) cutAfterTurn(live.regenerateTurn); // still stored until the new reply is
       live.reattached = true;
       log.append(...live.nodes); // this chat's reply is still streaming
       log.scrollTop = log.scrollHeight;

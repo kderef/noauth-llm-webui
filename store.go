@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -250,25 +251,25 @@ func assistantMessage(reply message) message {
 	}
 }
 
-// errReplyChanged reports that the reply to replace is no longer the last message.
+// errReplyChanged reports that the messages to replace are no longer as they were.
 var errReplyChanged = errors.New("the conversation changed meanwhile")
 
-// replaceLastReply swaps the reply to user message number turn for a new one, but
-// only while it is still the last message and still reads as old: another tab may
-// have added a turn or regenerated it too. An empty new reply keeps the old one.
-func (st *store) replaceLastReply(clientID, convID, model string, turn int, old, reply message) error {
+// replaceReply puts a new reply after user message number turn, in place of all
+// that follows it, but only while that still reads as old: another tab may have
+// added a turn or regenerated a reply too. An empty new reply changes nothing.
+func (st *store) replaceReply(clientID, convID, model string, turn int, old []message, reply message) error {
 	reply = assistantMessage(reply)
 	if reply.Content == "" {
 		return nil
 	}
 	changed := false
 	err := st.update(clientID, convID, true, func(conv *conversation) {
-		last := len(conv.Messages) - 1
-		if countUserMessages(conv.Messages) != turn || last < 0 || !sameReply(conv.Messages[last], old) {
+		end := turnEnd(conv.Messages, turn)
+		if end < 0 || !slices.EqualFunc(conv.Messages[end:], old, sameMessage) {
 			changed = true
 			return
 		}
-		conv.Messages[last] = reply
+		conv.Messages = append(conv.Messages[:end], reply)
 		conv.Model = model
 		conv.UpdatedAt = time.Now()
 	})
@@ -278,7 +279,7 @@ func (st *store) replaceLastReply(clientID, convID, model string, turn int, old,
 	return err
 }
 
-func sameReply(a, b message) bool {
+func sameMessage(a, b message) bool {
 	return a.Role == b.Role && contentToString(a.Content) == contentToString(b.Content) && a.Reasoning == b.Reasoning
 }
 
