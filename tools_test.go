@@ -86,7 +86,7 @@ func TestWebSearchLoop(t *testing.T) {
 		t.Errorf("queries = %q", got)
 	}
 	p := seen()
-	if len(p) != 2 || len(p[0]["tools"].([]any)) != 2 || len(p[1]["tools"].([]any)) != 1 || p[1]["tool_choice"] != "auto" {
+	if len(p) != 2 || len(p[0]["tools"].([]any)) != 3 || len(p[1]["tools"].([]any)) != 2 || p[1]["tool_choice"] != "auto" {
 		t.Fatalf("upstream calls = %v", p)
 	}
 	if got, want := roles(p[1]), "system user assistant user assistant user assistant tool tool"; got != want {
@@ -190,12 +190,12 @@ func TestAnswerWithoutSearching(t *testing.T) {
 
 func TestBlockedSearchIsNotNoResults(t *testing.T) {
 	fakeSearch(t, 200, `{"results":[],"unresponsive_engines":[["duckduckgo","access denied"]]}`)
-	_, _, err := runTool(t.Context(), toolCall{Name: "web_search", Arguments: `{"query":"x"}`})
+	_, _, err := runTool(t.Context(), &pageReader{}, toolCall{Name: "web_search", Arguments: `{"query":"x"}`})
 	if err == nil || !strings.Contains(err.Error(), "not answering") {
 		t.Errorf("err = %v", err)
 	}
 	fakeSearch(t, 200, `{"results":[],"unresponsive_engines":[]}`)
-	if result, _, err := runTool(t.Context(), toolCall{Name: "web_search", Arguments: `{"query":"x"}`}); err != nil || !strings.HasPrefix(result, "No results") {
+	if result, _, err := runTool(t.Context(), &pageReader{}, toolCall{Name: "web_search", Arguments: `{"query":"x"}`}); err != nil || !strings.HasPrefix(result, "No results") {
 		t.Errorf("result = %q, err = %v", result, err)
 	}
 }

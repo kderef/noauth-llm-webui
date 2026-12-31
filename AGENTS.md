@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search) works, reading full pages is still open. **Next: M6, PDF uploads** (researched, no code yet). Both below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages) works on the server; the chat page still labels a page read as a search. **Next: finish that, then M6, PDF uploads** (researched, no code yet). Both below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -29,7 +29,8 @@ Decisions by the user: SearXNG through plain `docker compose` (not Podman), stdl
 
 - [x] SearXNG service (`docker-compose.yml`)
 - [x] Server-side tool loop in `chat.go`, storage of tool steps, `web_search` (request field `web_search: true`)
-- [ ] `fetch_url` (must refuse private/loopback/link-local addresses when connecting, also after redirects)
+- [x] `fetch_url` on the server (`fetch.go`, `htmltext.go`)
+- [ ] UI for `fetch_url`: `createSearchBlock()` only knows `query`, so a page read shows as "Searched for the web"
 - [x] UI: Search button (on at every page load, not remembered, by the user's choice), collapsible search block with source links
 
 How it works:
@@ -37,6 +38,10 @@ How it works:
 - **Round 1 forces a choice** (`tool_choice: "required"`) between `web_search` and `answer_directly`; the latter is internal, never stored or shown. Don't replace this with prompt wording: left free, the model skipped the search in up to 10 of 10 tries and invented detailed answers. Forced, it searched 48 of 48 times where needed.
 - At most `maxToolRounds` model calls per turn; the last has `tool_choice: "none"` and `lastRoundNote` on the final results. Without the note the model wrote a raw `<tool_call>` block as its answer in 21 of 24 tries, with it in 0 of 24.
 - **Steps are stored inside the assistant message** (`steps`), so a turn stays one user and one assistant message (regenerate counts on that). `toolMessages()` expands them for upstream.
+- **`fetch_url` can't reach the home network:** `checkAddr` runs in the dialer, on the address really connected to, so DNS tricks and redirects are covered. Ports 80 and 443 only, no proxy. Don't move the check to the URL.
+- **`fetch_url` opens only addresses already seen** in user messages or successful tool results (`pageReader.knows`). Otherwise a malicious page could have the model put parts of the chat into an address. So never `note()` model text, and never repeat the address in an error.
+- **Page length:** 15,000 characters per page, 30,000 per reply. The latest reply keeps its pages in full in the history; for older ones upstream gets the first 1,500 (`clipOldPages`), the stored copy stays whole.
+- **`htmltext.go` is a hand-written tag reader**, because Go's HTML parser is not in the stdlib. It prefers `<main>` and drops menus. Pages that need JavaScript, PDFs and encodings other than UTF-8 and Western European give a clear error.
 - **A failed search is a tool result**, not a failed turn. SearXNG answers 200 with zero results when engines block it; `unresponsive_engines` tells that apart from "nothing found".
 - SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources}}`, sent before and after each call.
 
@@ -45,6 +50,7 @@ Facts, tested on `qwen4-radiance`:
 - **Thinking `none` can ignore results about unknown names** (6 of 12 tries with an invented company, 0 of 24 on ordinary questions); `low` used them every time. Extra prompt wording did not clearly help.
 - **Don't load-test real search engines:** a few dozen searches within minutes got DuckDuckGo and Google to block this network. Point `SEARXNG_URL` at a fake server instead.
 
+- **`fetch_url` in practice:** 42 turns over 7 kinds of question (thinking `none` and `low`): a pasted link was opened 12 of 12 times, vague snippets led to reading the page 6 of 6, a haiku used no tools 6 of 6, and no raw `<tool_call>` appeared.
 - **SearXNG:** `GET http://127.0.0.1:8888/search?q=...&format=json` → `results[]` with `title`, `url`, `content` (a snippet); about 25 results in under 1 s. JSON is off by default (403), the compose file enables it. Startup log errors about wikipedia/wikidata/openstreetmap are harmless: those engines want a `SEARXNG_CONTACT_URL`, left unset for privacy.
 - **Tool calls:** arrive as `delta.tool_calls[]` fragments grouped by `index` (id and name first, then argument pieces), several per reply possible, ending with `finish_reason: "tool_calls"`. `role: "tool"` results work, and `tool_choice: "none"` forces a text answer.
 - **`app.js` ignores SSE event names** and treats a top-level `error` as a failed reply, so new events need their own top-level key, like `tool`.
@@ -58,11 +64,12 @@ Facts, tested on `qwen4-radiance`:
 | `main.go` | `newMux()` (returns `http.Handler`) builds all routes + request logging; `main()` loads `.env`, checks `API_KEY`, listens |
 | `chat.go` | `/api/models`, `/api/chat` SSE proxy: delta normalization, effort whitelist, history injection, persistence, auto-title |
 | `tools.go` | `web_search` via SearXNG, tool definitions, system prompt, running calls and formatting them for upstream |
+| `fetch.go`, `htmltext.go` | `fetch_url`: address checks, download, limits; HTML to text |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go`, `fetch_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 
@@ -115,7 +122,7 @@ Findings:
 
 ## Later ideas (discussed, not agreed)
 
-Order suggested to the user: reading web pages (`fetch_url`), weather (Open-Meteo, no key), then family profiles or shared lists. Open questions: do they use Home Assistant or a shared online calendar, and would people switch devices enough to want profiles? Add tools one at a time and test that the model still picks the right one.
+Order suggested to the user: weather (Open-Meteo, no key), then family profiles or shared lists. Open questions: do they use Home Assistant or a shared online calendar, and would people switch devices enough to want profiles? Add tools one at a time and test that the model still picks the right one.
 
 ## Docker
 
@@ -123,7 +130,7 @@ Order suggested to the user: reading web pages (`fetch_url`), weather (Open-Mete
 - The AI server is reached as `host.docker.internal:8000`; the `.local` name also resolved from a container.
 - `./data` is a bind mount and must exist (`create_host_path: false`): Docker would create it as root and saving would fail. The container runs as uid 1000 on a read-only file system, so only `/data` is writable.
 - `/etc/localtime` is mounted because the search prompt states today's date.
-- `scratch` has no CA certificates: add them once the app itself fetches https pages.
+- `scratch` has no CA certificates, so the Dockerfile copies them in for `fetch_url`.
 
 ## Run / deploy
 

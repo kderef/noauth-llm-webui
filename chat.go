@@ -71,7 +71,7 @@ type chatRequest struct {
 	// of adding a turn; Messages is ignored. It is that message's 1-based number,
 	// so a browser with an outdated view can't replace a reply it hasn't seen.
 	RegenerateTurn int `json:"regenerate_turn,omitempty"`
-	// WebSearch lets the model call web_search before it answers.
+	// WebSearch lets the model search the web and read pages before it answers.
 	WebSearch bool `json:"web_search,omitempty"`
 }
 
@@ -154,6 +154,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// The client sends only the newest user message(s); stored history is injected
 	// server-side so upstream always sees the full thread.
 	var history []any
+	var pages pageReader
 	var oldReply message // the reply being regenerated
 	isNewConv := false
 	existed := false // lets the save tell "first turn" apart from "deleted mid-stream"
@@ -173,7 +174,20 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 				oldReply = conv.Messages[last]
 				conv.Messages = conv.Messages[:last]
 			}
-			for _, m := range conv.Messages {
+			for i, m := range conv.Messages {
+				if m.Role == "user" {
+					pages.note(contentToString(m.Content))
+				}
+				for _, s := range m.Steps {
+					if !s.Failed {
+						pages.note(s.Result)
+					}
+				}
+				// Only the latest reply keeps its pages in full. It is the last message,
+				// or the one before that when regenerating.
+				if i < len(conv.Messages)-2 {
+					m.Steps = clipOldPages(m.Steps)
+				}
 				history = append(history, toolMessages(m.Steps)...)
 				history = append(history, message{Role: m.Role, Content: m.Content})
 			}
@@ -194,6 +208,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	upstreamMsgs = append(upstreamMsgs, history...)
 	for _, m := range req.Messages {
 		upstreamMsgs = append(upstreamMsgs, m)
+		if m.Role == "user" {
+			pages.note(contentToString(m.Content))
+		}
 	}
 
 	payload := map[string]any{"model": req.Model, "stream": true}
@@ -201,7 +218,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		payload["reasoning_effort"] = req.ReasoningEffort
 	}
 	if req.WebSearch {
-		payload["tools"] = []any{searchTool, directTool}
+		payload["tools"] = []any{searchTool, fetchTool, directTool}
 		payload["tool_choice"] = "required"
 	}
 
@@ -215,7 +232,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// the model may ask for searches, whose results go into the next round.
 	for round := 1; ; round++ {
 		if searching && round > 1 {
-			payload["tools"] = []any{searchTool}
+			payload["tools"] = []any{searchTool, fetchTool}
 			payload["tool_choice"] = "auto"
 			if round == maxToolRounds {
 				payload["tool_choice"] = "none"
@@ -287,7 +304,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			break
 		}
 
-		done := runCalls(r.Context(), round, calls, func(step toolStep, finished bool) {
+		done := runCalls(r.Context(), &pages, round, calls, func(step toolStep, finished bool) {
 			sendEvent(w, "tool", map[string]any{"tool": map[string]any{
 				"id": step.ID, "name": step.Name, "arguments": step.Arguments,
 				"done": finished, "failed": step.Failed, "sources": step.Sources,

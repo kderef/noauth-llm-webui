@@ -31,7 +31,7 @@ go run .
 Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` works too. Use either this or the container, not both: they share the port and the data folder.
 
 ### Web search
-The model can search the web before it answers. The Search button below the message box turns this off; it is on again after every page load. Results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. Without it, chats still work, but the model can't look things up.
+The model can search the web and read pages before it answers, also when you paste a link. It can only open public pages, nothing on your home network. The Search button below the message box turns this off; it is on again after every page load. Results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. Without it, chats still work, but the model can't look things up.
 
 If results dry up, update as shown above: search sites change often.
 
