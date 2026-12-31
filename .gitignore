@@ -6,3 +6,7 @@
 
 # runtime data (per-client conversations/uploads)
 /data/
+
+# images and chats of the NAS version
+/nas/images.tar*
+/nas/data/

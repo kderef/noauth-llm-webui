@@ -36,6 +36,21 @@ Optional, and needs a domain. The app stays reachable only on your own network: 
 
 If it doesn't work, look at `docker compose logs caddy`. Keep the DuckDNS token private: whoever has it can get a certificate for the same name.
 
+### On a Synology NAS
+For a NAS with a 64-bit ARM processor and Container Manager, such as the DS223, while the AI server stays on another computer. Give that computer a fixed address in your router.
+
+1. On that computer, run `./nas/build.sh`. It builds the images and packs them in `nas/images.tar.gz`.
+2. Run `cp nas/.env.example nas/.env` and fill it in. `id` on the NAS (over SSH) shows the numbers for `APP_UID` and `APP_GID`.
+3. Copy the `nas` folder to the NAS, including the hidden `.env`, and create a folder `data` in it. To keep existing chats, stop the old app first and copy the contents of its `data`. The user from step 2 must own `data` and everything in it.
+4. On the NAS, in that folder:
+
+   ```sh
+   sudo docker load -i images.tar.gz
+   sudo docker compose up -d    # older versions: docker-compose
+   ```
+
+To update, repeat steps 1 and 4 with the new files. The NAS doesn't wake the other computer yet: while that sleeps, the page shows that the AI server is offline.
+
 ### Without Docker
 
 ```sh

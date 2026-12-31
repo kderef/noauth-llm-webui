@@ -1,7 +1,9 @@
-FROM golang:1.27-alpine AS build
+# Compiles on this computer's own processor, also for another one (see nas/).
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /app .
 
 # The program is static and carries the web page inside, so nothing else is needed.
 FROM scratch

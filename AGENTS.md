@@ -221,6 +221,25 @@ Chosen by the user: own domain, `chat.example.com`, DNS in the registrar's porta
 - Behind Caddy the request log shows Caddy's address, not the device's.
 - `caddy/Dockerfile` downloads Go modules. Image builds failed on DNS when the computer had only an IPv6 DNS server (seen 2026-12-31, IPv4 DNS left empty in GNOME); running containers were fine. `docker build --network host` gets around it.
 
+## NAS (in progress)
+
+The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so the family can always reach it, while Radiance stays on the PC. Decided 2026-12-31 for convenience: it saves no electricity.
+
+- [x] `nas/`: own compose file, SearXNG settings and `build.sh` (arm64 images built on the PC)
+- [ ] The user tests Wake-on-LAN and whether Radiance survives suspend. If not, stop here.
+- [ ] Keep the PC awake during chats: GNOME suspends when idle and doesn't count network requests.
+- [ ] Wake the PC when a message is sent, not on page load. Wake packets don't leave Docker's bridge network by themselves.
+- [ ] Move over, with HTTPS: DSM uses ports 80 and 443. Same domain and port, or browsers get new client ids and lose their chats.
+
+Facts:
+
+- Compose 2.20.1 rejects the inline `configs` of `docker-compose.yml` (tested) and accepts `nas/docker-compose.yml`. That Synology ships about that version is an assumption.
+- `nas/settings.yml` repeats the inline SearXNG settings: change both.
+- Both Dockerfiles compile on the build platform (`BUILDPLATFORM`), so no emulation is needed. Keep `RUN` out of their final stages.
+- `TZ` replaces the `/etc/localtime` mount there; the embedded `time/tzdata` makes it work on `scratch`.
+- Tested on the PC with amd64 images: search, chat, saving, time zone. **The arm64 images have never been run.**
+- Idle memory: app under 10 MB, Caddy 15 MB, SearXNG 100-130 MB.
+
 ## Run / deploy
 
 ```sh

@@ -1,0 +1,69 @@
+# The app on a Synology NAS (64-bit ARM), with the AI server on another computer.
+# Build the images on that computer with ./build.sh, see ../README.md.
+# Settings come from .env in this folder. Unlike ../docker-compose.yml this has no
+# inline settings file, which needs a newer Compose than Synology's.
+name: simple-llm-interface
+
+services:
+  app:
+    image: simple-llm-interface:arm64
+    pull_policy: never # comes from images.tar.gz, not from a registry
+    restart: unless-stopped
+    depends_on: [searxng]
+    ports:
+      - "${PORT:-6969}:6969"
+    # Owner of the data folder: `id` on the NAS shows the numbers.
+    user: "${APP_UID:?set it in .env}:${APP_GID:?set it in .env}"
+    environment:
+      API_KEY: ${API_KEY:?set it in .env}
+      API_BASE_URL: ${API_BASE_URL:?set it in .env}
+      SEARXNG_URL: http://searxng:8080
+      WEATHER_HOME: ${WEATHER_HOME:-}
+      TRANSIT_HOME: ${TRANSIT_HOME:-}
+      HOST: 0.0.0.0
+      PORT: 6969
+      DATA_DIR: /data
+      TZ: ${TIME_ZONE:-Europe/Amsterdam} # the model is told today's date
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: false # Docker would create it as root, and saving would fail
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    restart: unless-stopped
+    environment:
+      # Not a real secret here: only the app can reach this container.
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-simple-llm-interface-local}
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+
+  # HTTPS, off unless .env has COMPOSE_PROFILES=https. DSM itself uses 80 and 443.
+  caddy:
+    profiles: [https]
+    image: simple-llm-interface-caddy:arm64
+    pull_policy: never
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
+    environment:
+      HTTPS_DOMAIN: ${HTTPS_DOMAIN:-}
+      DUCKDNS_DOMAIN: ${DUCKDNS_DOMAIN:-}
+      DUCKDNS_TOKEN: ${DUCKDNS_TOKEN:-}
+    volumes:
+      - caddy-data:/data # certificate and its private key
+    tmpfs: [/config]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  caddy-data:
