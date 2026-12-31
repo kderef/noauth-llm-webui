@@ -291,8 +291,10 @@ async function sendMessage(e) {
   let reasoningBlock = null;
   let rawText = ""; // full accumulated markdown for the assistant message
   let streamError = null; // set when the server emits an in-stream error event
+  let titlePending = false; // server is rewriting this thread's title in the background
 
   controller = new AbortController();
+  const convIdAtSend = convId; // watchForTitle must not chase a newer thread
   sendBtn.hidden = true;
   stopBtn.hidden = false; // show immediately so the button never disappears while waiting for first token
 
@@ -356,6 +358,10 @@ async function sendMessage(e) {
         const dataStr = line.slice(6);
         try {
           const delta = JSON.parse(dataStr);
+          if (delta.title_pending) {
+            titlePending = true; // background title rewrite may land after done
+            continue;
+          }
           if (delta.error) {
             streamError = String(delta.error);
             continue;
@@ -424,7 +430,9 @@ async function sendMessage(e) {
     stopBtn.hidden = true;
     // Server persists the turn before emitting "done", so the list is safe to
     // refresh here even on aborts/errors (title may lag one turn; harmless).
-    refreshConversations();
+    refreshConversations().then(() => {
+      if (titlePending) watchForTitle(convIdAtSend);
+    });
     input.focus();
   }
 }
@@ -569,6 +577,28 @@ async function loadConversation(id) {
     closeSidebar();
   } catch (e) {
     appendMsg("error", `Could not load conversation: ${e.message}`);
+  }
+}
+
+// Polls until the background title rewrite lands (signalled by a "title_pending"
+// meta event), then refreshes the sidebar. The generated title replaces whatever
+// was shown; give up after ~90 s so a stalled upstream can't leave polling forever.
+async function watchForTitle(id) {
+  let prev = convList.querySelector(`[data-id="${id}"] .title`)?.textContent ?? null;
+  for (let i = 0; i < 45; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    if (!convList.querySelector(`[data-id="${id}"]`)) return; // user navigated away or deleted it
+    try {
+      const res = await fetch(`/api/conversations/${id}`, { headers: { "X-Client-ID": clientId } });
+      if (!res.ok) return; // conversation deleted or gone — nothing left to watch
+      const conv = await res.json();
+      if (conv.title && conv.title !== prev) {
+        refreshConversations();
+        return;
+      }
+    } catch {
+      return; // server unreachable mid-poll; the next sidebar load picks it up
+    }
   }
 }
 

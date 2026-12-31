@@ -184,6 +184,56 @@ func TestConversationPersistence(t *testing.T) {
 	}
 }
 
+// The first turn of a persisted conversation signals title_pending before done,
+// so the UI knows to poll for the model-generated sidebar title instead of
+// keeping the derived first-message one.
+func TestChatEmitsTitlePendingOnNewConversation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+
+	// fakeUpstream's title-request branch answers non-streaming "Summarize…"
+	// calls with a fixed JSON body; streaming chat goes to the payloads channel.
+	payloads := make(chan map[string]any, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		json.NewDecoder(r.Body).Decode(&payload)
+		if isTitleRequest(payload) {
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"Model Title"}}]}`)
+			return
+		}
+		payloads <- payload
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"reply text"}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	body := fmt.Sprintf(`{"model":"m1","conversation_id":%q,"messages":[{"role":"user","content":"hello world"}]}`, testConvID)
+	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
+	req.Header.Set("X-Client-ID", testClientID)
+	w := httptest.NewRecorder()
+	handleChat(w, req, newStore(), srv.URL+"/v1", "test-key")
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (body %q)", w.Code, w.Body.String())
+	}
+	<-payloads // consume one streaming payload so the handler's goroutine can finish
+
+	out := w.Body.String()
+	metaIdx := strings.Index(out, "event: meta")
+	doneIdx := strings.Index(out, "event: done")
+	if metaIdx < 0 {
+		t.Fatalf("missing meta event in:\n%s", out)
+	}
+	if doneIdx < 0 || metaIdx > doneIdx {
+		t.Errorf("meta must precede done in:\n%s", out)
+	}
+	if !strings.Contains(out[metaIdx:], `"title_pending":true`) {
+		t.Errorf("meta payload missing title_pending in:\n%s", out[metaIdx:])
+	}
+}
+
 func TestDeriveTitle(t *testing.T) {
 	if got := deriveTitle("  how do\nI\tfix this  "); got != "how do I fix this" {
 		t.Errorf("deriveTitle = %q, want collapsed whitespace", got)

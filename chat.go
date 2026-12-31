@@ -248,6 +248,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 	}
 
+	// Tell the client a background title rewrite may still land after this stream
+	// closes, so it can poll for the final sidebar title instead of keeping the
+	// derived first-message one.
+	if persist && isNewConv {
+		eventData, _ := json.Marshal(map[string]any{"title_pending": true})
+		fmt.Fprintf(w, "event: meta\ndata: %s\n\n", eventData)
+	}
+
 	// Done is emitted only after the turn is persisted, so a client that refreshes
 	// its conversation list on "done" always sees the new title/messages.
 	fmt.Fprintf(w, "event: done\ndata: {}\n\n")
