@@ -334,29 +334,30 @@ async function refreshModelStates() {
   if (data) applyModelStates(data.data || []);
 }
 
+const DEFAULT_MODEL = "qwen4-35B-uncensored";
+
 async function loadModels() {
   try {
     const res = await fetch("/api/models");
     if (!res.ok) throw new Error(await apiError(res));
     const data = await res.json();
+    const current = modelSel.value;
     modelSel.innerHTML = "";
-    const saved = localStorage.getItem("model");
     for (const m of data.data || []) {
       const opt = document.createElement("option");
       opt.value = m.id;
       modelSel.appendChild(opt);
     }
-    // Prefer the saved choice if it still exists; otherwise default to a
-    // loaded (resident) model so chat starts without a cold-load wait.
+    // Every page load starts with the default model, even when it is cold. After
+    // a lost connection, the model that was selected stays. If neither is
+    // listed, take a loaded model so the chat starts without a wait.
     const options = Array.from(modelSel.options);
-    let pick = options.find((o) => o.value === saved);
-    if (!pick) {
-      const models = data.data || [];
-      pick =
-        options.find((o) => models.some((m) => m.id === o.value && m.state !== "cold")) ||
-        pick ||
-        options[0];
-    }
+    const models = data.data || [];
+    const pick =
+      options.find((o) => o.value === current) ||
+      options.find((o) => o.value === DEFAULT_MODEL) ||
+      options.find((o) => models.some((m) => m.id === o.value && m.state !== "cold")) ||
+      options[0];
     if (pick) modelSel.value = pick.value;
     applyModelStates(data.data || []);
     setServerOffline(false);
@@ -1141,7 +1142,6 @@ input.addEventListener("input", () => {
 });
 
 modelSel.addEventListener("change", () => {
-  localStorage.setItem("model", modelSel.value);
   showModelState();
 });
 

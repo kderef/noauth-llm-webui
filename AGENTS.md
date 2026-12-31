@@ -135,7 +135,7 @@ Facts, tested on `qwen4-radiance`:
 ## Upstream endpoint — VERIFIED
 
 - `http://localhost:8000/v1`, OpenAI-compatible, Bearer key from the required `API_KEY` env var (server-side only; never commit it). Radiance v2.13.0, llama.cpp-style.
-- **Models** (last seen 2026-12-31, the list changes often): `qwen4-35B-uncensored` (resident, 65k ctx), `qwen4-35B` (cold), `qwen3.8-27b`. `qwen4-radiance`, used for most tests in this file, was gone by the end of that day. `muse15` is no longer listed. Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
+- **Models** (last seen 2026-12-31, the list changes often): `qwen4-35B-uncensored` (resident, 65k ctx), `qwen4-35B` (cold), `qwen3.8-27b`. `qwen4-radiance`, used for most tests in this file, was gone by the end of that day. `muse15` is no longer listed. Every page load selects `DEFAULT_MODEL` (`app.js`, `qwen4-35B-uncensored`), even when cold, by the user's choice; another pick is not remembered. If it is not listed, a resident model is used. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
 - **Reasoning:** arrives as per-chunk `delta.reasoning_content` (mapped); `delta.reasoning` is a duplicate and ignored. No inline `<think>` tags; no `chat_template_kwargs`.
 - **Speed:** the chunk with `finish_reason` carries `timings` (`predicted_n` tokens including thinking, `predicted_ms`), without asking for usage. Summed over tool rounds. A stopped reply never gets them.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side, omitted when empty/invalid to avoid 400s.

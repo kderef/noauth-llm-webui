@@ -93,7 +93,7 @@ omits the param when empty/invalid to avoid 400s.
 
 - **Composer**: textarea (Enter = send, Shift+Enter = newline), attach button, send/stop
   (`AbortController` → server closes upstream stream).
-- **Model dropdown**: from `/api/models`; last choice in localStorage.
+- **Model dropdown**: from `/api/models`; every page load starts with `DEFAULT_MODEL` (`app.js`).
 - **Thinking menu**: toggle per preflight result + show/hide rendered reasoning.
 - **File uploads**: FileReader → base64 JSON POST. Images sent upstream as `image_url` data
   URIs (useful if a vision model is selected); text files inlined as fenced blocks.
