@@ -67,6 +67,10 @@ type chatRequest struct {
 	ConversationID  string    `json:"conversation_id,omitempty"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
 	AttachmentIDs   []string  `json:"attachment_ids,omitempty"`
+	// RegenerateTurn asks for a new reply to the last stored user message instead
+	// of adding a turn; Messages is ignored. It is that message's 1-based number,
+	// so a browser with an outdated view can't replace a reply it hasn't seen.
+	RegenerateTurn int `json:"regenerate_turn,omitempty"`
 }
 
 type message struct {
@@ -75,6 +79,9 @@ type message struct {
 	// Reasoning is stored so thinking blocks survive a reload; it is display-only
 	// and never sent back upstream.
 	Reasoning string `json:"reasoning,omitempty"`
+	// LostImages marks a stored user message that was sent with images. Those are
+	// not kept, so its reply can't be regenerated faithfully.
+	LostImages bool `json:"lost_images,omitempty"`
 }
 
 type upstreamChunk struct {
@@ -100,13 +107,18 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		return
 	}
 
-	if req.Model == "" || len(req.Messages) == 0 {
+	regenerate := req.RegenerateTurn != 0
+	if regenerate {
+		req.Messages, req.AttachmentIDs = nil, nil // the stored turn is reused as is
+	}
+	if req.Model == "" || (len(req.Messages) == 0 && !regenerate) {
 		http.Error(w, `{"error":"model and messages required"}`, http.StatusBadRequest)
 		return
 	}
 
 	for i := range req.Messages {
-		req.Messages[i].Reasoning = "" // display-only field, never forwarded
+		req.Messages[i].Reasoning = "" // storage-only fields, never forwarded
+		req.Messages[i].LostImages = false
 	}
 
 	if err := attachUploads(&req); err != nil {
@@ -127,17 +139,34 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// The client sends only the newest user message(s); stored history is injected
 	// server-side so upstream always sees the full thread.
 	var history []message
+	var oldReply message // the reply being regenerated
 	isNewConv := false
 	existed := false // lets the save tell "first turn" apart from "deleted mid-stream"
+	if regenerate && !persist {
+		http.Error(w, `{"error":"regenerating needs a saved conversation"}`, http.StatusBadRequest)
+		return
+	}
 	if persist {
 		if conv, ok := st.load(cid, convID); ok {
 			existed = true
+			if regenerate {
+				if reason := cannotRegenerate(conv.Messages, req.RegenerateTurn); reason != "" {
+					http.Error(w, fmt.Sprintf(`{"error":%q}`, reason), http.StatusConflict)
+					return
+				}
+				last := len(conv.Messages) - 1
+				oldReply = conv.Messages[last]
+				conv.Messages = conv.Messages[:last]
+			}
 			for _, m := range conv.Messages {
 				history = append(history, message{Role: m.Role, Content: m.Content})
 			}
 			// A record pre-created by the "New chat" button exists but has no
 			// messages yet — its first turn still counts as new.
 			isNewConv = len(conv.Messages) == 0
+		} else if regenerate {
+			http.Error(w, `{"error":"conversation not found"}`, http.StatusNotFound)
+			return
 		} else {
 			isNewConv = true // first turn of a fresh thread
 		}
@@ -267,8 +296,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		dropUploads(req.AttachmentIDs)
 
 		if persist {
-			// Persist only the new user messages + this reply; history is already on disk.
-			err := st.appendTurn(cid, convID, req.Model, req.Messages, reply.String(), reasoning.String(), existed)
+			var err error
+			if regenerate {
+				err = st.replaceLastReply(cid, convID, req.Model, req.RegenerateTurn, oldReply, reply.String(), reasoning.String())
+			} else {
+				// Persist only the new user messages + this reply; history is already on disk.
+				err = st.appendTurn(cid, convID, req.Model, req.Messages, reply.String(), reasoning.String(), existed)
+			}
 			switch {
 			case errors.Is(err, errNoConversation):
 				log.Printf("/api/chat: conversation %s deleted mid-stream, turn dropped", convID)
@@ -294,6 +328,31 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		sendEvent(w, "done", map[string]any{})
 	}
 	flusher.Flush()
+}
+
+// cannotRegenerate explains why the reply to user message number turn can't be
+// redone, or returns "" when it can: it must be the last turn, have a reply, and
+// have been sent without images. Older records lack the LostImages mark, but a
+// message without text can only have been images.
+func cannotRegenerate(msgs []message, turn int) string {
+	n := len(msgs)
+	if countUserMessages(msgs) != turn || n < 2 || msgs[n-1].Role != "assistant" || msgs[n-2].Role != "user" {
+		return "this chat changed since it was opened; reopen it and try again"
+	}
+	if msgs[n-2].LostImages || contentToString(msgs[n-2].Content) == "" {
+		return "the images sent with this message are no longer available; send it again instead"
+	}
+	return ""
+}
+
+func countUserMessages(msgs []message) int {
+	n := 0
+	for _, m := range msgs {
+		if m.Role == "user" {
+			n++
+		}
+	}
+	return n
 }
 
 func sendEvent(w io.Writer, event string, data map[string]any) {

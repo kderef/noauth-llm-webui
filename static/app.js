@@ -33,7 +33,7 @@ const failedDrafts = new Map();
 let conversations = [];
 // Bumped on every navigation so a slow response can't replace a newer choice.
 let navSeq = 0;
-// pending uploads: attachment_id -> {name, is_text}
+// pending uploads: attachment_id -> {name, is_image}
 const pendingAttachments = new Map();
 
 // Client identity for conversation storage. crypto.randomUUID requires a secure
@@ -137,10 +137,19 @@ function createCopyButton(label, text) {
 // Row under a finished reply. Copies the original markdown (trimmed, as stored),
 // without reasoning.
 // Add it after the last render: rendering replaces everything in the message.
-function appendReplyActions(div, text) {
+// CSS shows "Regenerate" on the chat's last reply only.
+function appendReplyActions(div, text, canRegenerate) {
   const row = document.createElement("div");
   row.className = "reply-actions";
   row.append(createCopyButton("Copy reply", text.trim()));
+  if (canRegenerate) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "copy-btn regenerate";
+    btn.textContent = "Regenerate";
+    btn.addEventListener("click", () => regenerate(div));
+    row.append(btn);
+  }
   div.append(row);
 }
 
@@ -239,7 +248,7 @@ function createStoredReasoningBlock(text) {
   return details;
 }
 
-function appendMsg(role, text, reasoning) {
+function appendMsg(role, text, { reasoning, canRegenerate } = {}) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   if (role === "user") {
@@ -250,7 +259,7 @@ function appendMsg(role, text, reasoning) {
     div.innerHTML = renderMarkdown(text);
     decorateCodeBlocks(div);
     if (reasoning) div.prepend(createStoredReasoningBlock(reasoning));
-    if (role === "assistant" && text) appendReplyActions(div, text);
+    if (role === "assistant" && text) appendReplyActions(div, text, canRegenerate);
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -299,7 +308,7 @@ fileInput.addEventListener("change", async () => {
         throw new Error(await apiError(res));
       }
       const info = await res.json();
-      pendingAttachments.set(info.id, { name: info.name, is_text: info.is_text });
+      pendingAttachments.set(info.id, { name: info.name, is_image: info.mime.startsWith("image/") });
       appendAttachmentChip(info.id, info.name);
     } catch (e) {
       appendMsg("error", `Upload failed (${file.name}): ${e.message}`);
@@ -399,15 +408,32 @@ async function sendMessage(e) {
   const id = convId; // the user may open another chat while this one streams
   if ((!content && pendingAttachments.size === 0) || streams.has(id)) return;
 
-  const userDiv = appendMsg("user", content || "(attachments only)");
   const attachments = [...pendingAttachments];
   attachRow.innerHTML = "";
   pendingAttachments.clear();
 
   input.value = "";
   input.style.height = "auto";
+  streamReply(id, { content, attachments });
+}
 
+// Asks for a new reply to the last message. The old one comes back if the new
+// one fails before any text arrives (the server keeps it until then too).
+function regenerate(oldDiv) {
+  if (!streams.has(convId) && !serverOffline) streamReply(convId, { oldDiv });
+}
+
+// Runs one turn: a new prompt, or another go at the last one when oldDiv (the
+// reply to replace) is given.
+async function streamReply(id, { content = "", attachments = [], oldDiv = null }) {
+  // The server refuses if this is no longer the chat's last user message.
+  const regenerateTurn = oldDiv ? log.querySelectorAll(".msg.user").length : undefined;
+  while (oldDiv?.nextSibling) oldDiv.nextSibling.remove(); // notices from an earlier attempt
+  const userDiv = oldDiv ? null : appendMsg("user", content || "(attachments only)");
+  // Images aren't stored, so a reply to them can't be redone.
+  const canRegenerate = !attachments.some(([, info]) => info.is_image);
   const assistantDiv = appendMsg("assistant", "");
+  oldDiv?.remove();
   let loadingEl = createLoadingIndicator();
   assistantDiv.appendChild(loadingEl);
   log.scrollTop = log.scrollHeight;
@@ -425,7 +451,7 @@ async function sendMessage(e) {
   let warning = null; // reply is complete, but the server could not save it
   let titlePending = false; // server is rewriting this thread's title in the background
 
-  const stream = { controller: new AbortController(), nodes: [userDiv, assistantDiv], reattached: false, deleted: false };
+  const stream = { controller: new AbortController(), nodes: userDiv ? [userDiv, assistantDiv] : [assistantDiv], replacing: !!oldDiv, reattached: false, deleted: false };
   streams.set(id, stream);
   updateComposer(); // show Stop immediately, before the first token
 
@@ -461,7 +487,8 @@ async function sendMessage(e) {
       body: JSON.stringify({
         model: modelSel.value,
         conversation_id: id,
-        messages: [{ role: "user", content }],
+        messages: oldDiv ? undefined : [{ role: "user", content }],
+        regenerate_turn: regenerateTurn,
         reasoning_effort: effort || "none", // omitting it would leave thinking to the model's default
         attachment_ids: attachments.length ? attachments.map(([key]) => key) : undefined,
       }),
@@ -533,25 +560,28 @@ async function sendMessage(e) {
       }
     }
     if (streamError) throw new Error(streamError);
+    if (oldDiv && !rawText.trim()) throw new Error("The new reply was empty, so the old one was kept.");
 
     keepingScroll(() => {
       renderAssistant(); // final render without further throttling
       if (warning) appendStreamNotice(assistantDiv, warning);
-      if (rawText) appendReplyActions(assistantDiv, rawText);
+      if (rawText) appendReplyActions(assistantDiv, rawText, canRegenerate && !warning);
     });
   } catch (e) {
     aborted = e.name === "AbortError";
-    if (rawText) {
+    if (rawText.trim()) {
       // Keep what already streamed (the server saved it too) and surface the failure.
       keepingScroll(() => {
         renderAssistant();
         if (!aborted) appendStreamNotice(assistantDiv, `Error: ${e.message}`);
-        appendReplyActions(assistantDiv, rawText);
+        appendReplyActions(assistantDiv, rawText, canRegenerate);
       });
     } else {
       // Nothing came back, so the server saved nothing: undo the send.
-      userDiv.remove();
-      assistantDiv.remove();
+      userDiv?.remove();
+      if (oldDiv) assistantDiv.replaceWith(oldDiv);
+      else assistantDiv.remove();
+      cancelAnimationFrame(renderFrame);
       if (!stream.deleted) {
         failedDrafts.set(id, { content, attachments, error: aborted ? null : e.message });
       }
@@ -785,10 +815,17 @@ async function loadConversation(id, { keepScroll = false } = {}) {
     localStorage.setItem("last_conv_id", convId);
     setHeaderTitle(conv.title); // derived first-message title; background rewrite syncs after the poll
     log.innerHTML = "";
+    let prev = null;
     for (const m of conv.messages || []) {
-      appendMsg(m.role, String(m.content ?? ""), m.reasoning ? String(m.reasoning) : undefined);
+      appendMsg(m.role, String(m.content ?? ""), {
+        reasoning: m.reasoning ? String(m.reasoning) : undefined,
+        // Same rule as the server: not when the prompt had images.
+        canRegenerate: prev?.role === "user" && !!prev.content && !prev.lost_images,
+      });
+      prev = m;
     }
     if (live) {
+      if (live.replacing) log.lastChild?.remove(); // the reply being regenerated
       live.reattached = true;
       log.append(...live.nodes); // this chat's reply is still streaming
       log.scrollTop = log.scrollHeight;

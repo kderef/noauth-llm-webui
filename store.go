@@ -222,7 +222,7 @@ func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, 
 		}
 
 		for _, m := range userMsgs {
-			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content)})
+			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content), LostImages: hasImage(m.Content)})
 		}
 		if text := strings.TrimSpace(assistantText); text != "" {
 			conv.Messages = append(conv.Messages, message{Role: "assistant", Content: text, Reasoning: strings.TrimSpace(reasoning)})
@@ -238,6 +238,49 @@ func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, 
 		}
 		conv.UpdatedAt = time.Now()
 	})
+}
+
+// errReplyChanged reports that the reply to replace is no longer the last message.
+var errReplyChanged = errors.New("the conversation changed meanwhile")
+
+// replaceLastReply swaps the reply to user message number turn for a new one, but
+// only while it is still the last message and still reads as old: another tab may
+// have added a turn or regenerated it too. An empty new reply keeps the old one.
+func (st *store) replaceLastReply(clientID, convID, model string, turn int, old message, assistantText, reasoning string) error {
+	text := strings.TrimSpace(assistantText)
+	if text == "" {
+		return nil
+	}
+	changed := false
+	err := st.update(clientID, convID, true, func(conv *conversation) {
+		last := len(conv.Messages) - 1
+		if countUserMessages(conv.Messages) != turn || last < 0 || !sameReply(conv.Messages[last], old) {
+			changed = true
+			return
+		}
+		conv.Messages[last] = message{Role: "assistant", Content: text, Reasoning: strings.TrimSpace(reasoning)}
+		conv.Model = model
+		conv.UpdatedAt = time.Now()
+	})
+	if err == nil && changed {
+		return errReplyChanged
+	}
+	return err
+}
+
+func sameReply(a, b message) bool {
+	return a.Role == b.Role && contentToString(a.Content) == contentToString(b.Content) && a.Reasoning == b.Reasoning
+}
+
+// hasImage reports whether a message body, as built by attachUploads, has images.
+func hasImage(content any) bool {
+	parts, _ := content.([]any)
+	for _, p := range parts {
+		if pm, ok := p.(map[string]any); ok && pm["type"] == "image_url" {
+			return true
+		}
+	}
+	return false
 }
 
 // contentToString flattens a message body to plain text (string as-is; multimodal
