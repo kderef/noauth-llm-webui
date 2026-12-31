@@ -82,3 +82,7 @@ The ring beside the Send button (on phones: in the top bar) shows how much of th
 - [x] Shows how full the model's context is
 - [x] Runs as a Docker container
 
+
+## License
+
+[MIT](LICENSE). The libraries in `static/vendor/` keep their own licences.

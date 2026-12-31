@@ -138,6 +138,7 @@ Headless Firefox works for screenshots and clicks with no extra packages: `firef
 - Before committing: `GOCACHE=/tmp/go-cache go build ./... && GOCACHE=/tmp/go-cache go vet ./... && GOCACHE=/tmp/go-cache go test ./...` and `gofmt -l .` (must be empty).
 - Commit after each completed milestone; never include unrelated changes. Tick the matching `README.md` checkbox when a goal lands, and record anything learned here before or as part of that commit — don't rely on conversation history.
 - Trust `ls`/git over search indexes: a grep index once returned a phantom file with plausible content. Verify filenames against the working tree before writing docs about them.
+- **The repo is public** (`kderef/noauth-llm-webui`, MIT, history scrubbed 2026-12-31): never commit keys, the user's real domain, computer name or email. Commit with the GitHub no-reply address. Never push to or merge from `old-private`: its history holds the API key.
 - Security posture: no auth by design (LAN); API key never reaches the browser; all rendered markdown through DOMPurify.
 
 ## M6: PDFs
