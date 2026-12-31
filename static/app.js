@@ -608,7 +608,7 @@ async function deleteConversation(id) {
     // first check if the conversation to delete is empty
     const conv = await fetch(`/api/conversations/${id}`, { method: "GET", headers: { "X-Client-ID": clientId } });
     const convJson = await conv.json();
-    if ((convJson["messages"] || []).length > 0) {
+    if ((convJson["messages"] || []).length > 0) { // check if messages is not empty
       if (!confirm("Delete this conversation?")) return;
     }
 
