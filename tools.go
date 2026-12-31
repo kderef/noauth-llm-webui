@@ -103,6 +103,31 @@ var calcTool = map[string]any{
 	},
 }
 
+const weatherToolName = "get_weather"
+
+// weatherTool goes with web search, since it also asks a service on the internet.
+// The place is optional even when no home is set: the result then says to ask for
+// one, while a required place made the model guess a town.
+var weatherTool = map[string]any{
+	"type": "function",
+	"function": map[string]any{
+		"name": weatherToolName,
+		"description": fmt.Sprintf("Current weather and forecast for the next %d days, by hour and part of the day. "+
+			"Not for past weather.", forecastDays),
+		"parameters": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"place": map[string]any{
+					"type": "string",
+					"description": "The town alone, for example Utrecht. With a region only if needed: Paris, Texas. " +
+						"Leave out if the user named no place, never guess one",
+				},
+				"country": map[string]any{"type": "string", "description": "Two-letter country code, if known, for example NL"},
+			},
+		},
+	},
+}
+
 // directTool is offered next to the other tools in the first round, where the model must
 // pick one. Left to decide freely it often skips the search and makes up an answer,
 // whatever the prompt says. Choosing this is not a step: the user never sees it.
@@ -110,8 +135,9 @@ var directTool = map[string]any{
 	"type": "function",
 	"function": map[string]any{
 		"name": directToolName,
-		"description": "Answer without searching or calculating. Only for greetings, writing, code, settled history, " +
-			"or questions about this conversation. Not for anything that may have changed in the past few years.",
+		"description": "Answer without searching, calculating or checking the weather. Only for greetings, writing, code, settled history, " +
+			"or questions about this conversation. Not for anything that may have changed in the past few years, " +
+			"and never for weather questions, even when no place is named.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{}},
 	},
 }
@@ -137,6 +163,7 @@ func searchPrompt(now time.Time) string {
 		"Use web_search for any question about the real world that could have a different answer today than a year ago " +
 		"(who holds an office or title, news, results, prices, versions, products), and whenever the user asks you to search. " +
 		"Usually one or two searches are enough. " +
+		"For the weather use get_weather instead of searching, also when the user names no place. " +
 		"Use fetch_url when the user gives a web address, or when the search snippets don't contain the full answer. " +
 		"If a search or page fails or has nothing useful, say so instead of guessing. " +
 		"Link the pages you relied on as markdown links. " +
@@ -145,7 +172,7 @@ func searchPrompt(now time.Time) string {
 
 // lastRoundNote is added to the final results, for upstream only. With just
 // tool_choice "none" the model writes a raw <tool_call> block as its answer.
-const lastRoundNote = "\n\n(Tool limit reached: no more searches, pages or calculations in this reply. " +
+const lastRoundNote = "\n\n(Tool limit reached: no more searches, pages, weather or calculations in this reply. " +
 	"Answer the user now from the results so far, and say what you could not confirm.)"
 
 // toolMessages turns finished steps into the upstream format: per round, one
@@ -211,6 +238,8 @@ func runTool(ctx context.Context, pages *pageReader, call toolCall) (result stri
 		Query      string `json:"query"`
 		URL        string `json:"url"`
 		Expression string `json:"expression"`
+		Place      string `json:"place"`
+		Country    string `json:"country"`
 	}
 	bad := json.Unmarshal([]byte(call.Arguments), &args) != nil
 	switch call.Name {
@@ -230,6 +259,11 @@ func runTool(ctx context.Context, pages *pageReader, call toolCall) (result stri
 		}
 		result, err = calculate(args.Expression)
 		return result, nil, err
+	case weatherToolName:
+		if bad {
+			return "", nil, errors.New("get_weather needs a place")
+		}
+		return weather(ctx, args.Place, args.Country)
 	}
 	return "", nil, fmt.Errorf("unknown tool %q", call.Name)
 }

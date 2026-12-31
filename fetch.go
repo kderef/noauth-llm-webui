@@ -119,9 +119,9 @@ func (p *pageReader) note(text string) {
 }
 
 // noteStep adds what a tool found. Calculated numbers are left out: the model
-// chose them, and a plain number can be an address.
+// chose them, and a plain number can be an address. Weather has no addresses.
 func (p *pageReader) noteStep(s toolStep) {
-	if !s.Failed && s.Name != calcToolName {
+	if !s.Failed && s.Name != calcToolName && s.Name != weatherToolName {
 		p.note(s.Result)
 	}
 }

@@ -20,6 +20,7 @@ services:
       # The AI server runs on this machine; host.docker.internal is Docker's name for it.
       API_BASE_URL: ${API_BASE_URL:-http://host.docker.internal:8000/v1}
       SEARXNG_URL: http://searxng:8080
+      WEATHER_HOME: ${WEATHER_HOME:-}
       HOST: 0.0.0.0
       PORT: 6969
       DATA_DIR: /data

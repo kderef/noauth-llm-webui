@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages) and the calculator are complete. **Next: M6, PDF uploads** (researched, no code yet), below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator and the weather tool are complete. **Next: M6, PDF uploads** (researched, no code yet), below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -72,6 +72,16 @@ Facts, tested on `qwen4-radiance`:
 - Tested on `qwen4-radiance`, thinking `none` and `low`, Search on and off: used and correct in 18 of 18 maths questions, unused for 4 of 4 haikus. After rewording `lastRoundNote` and `directTool`: no raw `<tool_call>` in 12 forced last rounds, and 8 of 8 current-facts questions still searched.
 - `qwen3.8-27b` (seen 2026-12-31) refused every prompt: it fills the graphics memory, leaving a 48-token context. Not a fault of this app.
 
+## Weather
+
+- `get_weather` (`weather.go`) uses Open-Meteo: no key, but its licence asks for the link shown as the source. Offered only with Search on, because it uses the internet.
+- `WEATHER_HOME` (optional, "Utrecht, NL") is used when the user names no place. Without it the tool answers that the model must ask. Keep `place` optional: when it was required, the model guessed a town.
+- **Places are looked up in English and in Dutch**, and the larger best match wins. In English "Den Haag" is only a village in South Africa, in Dutch "Cologne" is one in Italy. "Den Bosch" is not found in either; "'s-Hertogenbosch" is.
+- Rain and weather codes from Open-Meteo cover the hour *before* each time; `span()` shifts them, so "15:00" means 15:00 to 16:00.
+- Dates carry weekdays and day parts carry hours ("night 0-6h"), so the model needn't work out what "Monday night" is. A result is about 4,000 characters and stays in the history.
+- Open-Meteo sometimes answers 503 for a moment, so each request is tried twice.
+- Tested on `qwen4-radiance`, thinking `none` and `low`: every question naming a town used it. With no town and no home set, it asked for one in 9 of 10 tries; once (`low`) it chose `answer_directly` and said it had no weather access. Haikus, sums and searches still went to the right tool.
+
 ## Code layout
 
 | Path | Role |
@@ -81,12 +91,13 @@ Facts, tested on `qwen4-radiance`:
 | `tools.go` | `web_search` via SearXNG, tool definitions, system prompt, running calls and formatting them for upstream |
 | `fetch.go`, `htmltext.go` | `fetch_url`: address checks, download, limits; HTML to text |
 | `calc.go` | `calculate`: expression parser and number formatting |
+| `weather.go` | `get_weather`: finding the place, fetching and wording the forecast |
 | `files.go` | files sent with messages: storing, serving, and building the message content for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `weather_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 
@@ -140,7 +151,7 @@ Findings:
 
 ## Later ideas (discussed, not agreed)
 
-Order suggested to the user: weather (Open-Meteo, no key), then family profiles or shared lists. Open questions: do they use Home Assistant or a shared online calendar, and would people switch devices enough to want profiles? Add tools one at a time and test that the model still picks the right one.
+Suggested to the user: family profiles or shared lists. Open questions: do they use Home Assistant or a shared online calendar, and would people switch devices enough to want profiles? Add tools one at a time and test that the model still picks the right one.
 
 ## Docker
 

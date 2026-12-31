@@ -53,6 +53,9 @@ The model can search the web and read pages before it answers, also when you pas
 
 If results dry up, update as shown above: search sites change often.
 
+### Weather
+Ask about the weather now or in the next 10 days. Set `WEATHER_HOME` in `.env` to your town (for example `Utrecht, NL`), so that "will it rain tomorrow?" works without naming a place. The data comes from [Open-Meteo](https://open-meteo.com/), which needs no account and only gets the place asked about. Like web search, it is off when the Search button is off.
+
 ### Calculator
 The model uses a built-in calculator for sums, so amounts and percentages don't depend on its own arithmetic. It always works, also with Search off. Open the "Calculated" line above a reply to see what was worked out.
 
@@ -64,5 +67,6 @@ The model uses a built-in calculator for sums, so amounts and percentages don't 
 - [x] Mobile browser support
 - [x] Web search
 - [x] Calculator
+- [x] Weather
 - [x] Runs as a Docker container
 

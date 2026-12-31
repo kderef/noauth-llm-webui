@@ -326,6 +326,7 @@ const toolLabels = {
   web_search: { arg: "query", running: "Searching for", done: "Searched for", failed: "search failed" },
   fetch_url: { arg: "url", running: "Reading", done: "Read", failed: "could not be read" },
   calculate: { arg: "expression", running: "Calculating", done: "Calculated", failed: "calculation failed" },
+  get_weather: { arg: "place", running: "Checking the weather for", done: "Checked the weather for", failed: "no weather found" },
 };
 
 // Collapsed block listing a reply's tool calls and the pages they found. Used
@@ -348,6 +349,7 @@ function createSearchBlock() {
     } catch { /* cut-off arguments */ }
     if (step.name === "fetch_url") return value ? String(value).replace(/^https?:\/\//, "") : "a page";
     if (step.name === "calculate") return value ? String(value) : "a result";
+    if (step.name === "get_weather") return value ? String(value) : "home";
     return value ? `“${value}”` : "the web";
   };
 
@@ -376,7 +378,8 @@ function createSearchBlock() {
     if (running) label = `${labelsOf(running).running} ${subjectOf(running)} `;
     else if (all.every((s) => s.failed)) {
       if (all.some((s) => s.name === "web_search")) label = "Web search failed ";
-      else label = all.some((s) => s.name === "fetch_url") ? "Page could not be read " : "Calculation failed ";
+      else if (all.some((s) => s.name === "fetch_url")) label = "Page could not be read ";
+      else label = all.some((s) => s.name === "get_weather") ? "Weather check failed " : "Calculation failed ";
     } else {
       label = `${summarize(all.filter((s) => !s.failed))} `;
     }
