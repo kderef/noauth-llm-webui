@@ -37,6 +37,8 @@ type toolStep struct {
 	Result    string   `json:"result"` // what the model was given
 	Sources   []source `json:"sources,omitempty"`
 	Failed    bool     `json:"failed,omitempty"`
+	// DurationMS is at least 1, so 0 means a step from before this was recorded.
+	DurationMS int64 `json:"duration_ms,omitempty"`
 }
 
 type source struct {
@@ -183,6 +185,7 @@ func runCalls(ctx context.Context, pages *pageReader, round int, calls []toolCal
 		step := toolStep{Round: round, ID: call.ID, Name: call.Name, Arguments: call.Arguments}
 		report(step, false)
 
+		started := time.Now()
 		var err error
 		if i >= maxCallsPerRound {
 			err = fmt.Errorf("at most %d calls at once", maxCallsPerRound)
@@ -193,6 +196,7 @@ func runCalls(ctx context.Context, pages *pageReader, round int, calls []toolCal
 			step.Failed = true
 			step.Result = "Error: " + err.Error()
 		}
+		step.DurationMS = max(1, time.Since(started).Milliseconds())
 		pages.noteStep(step)
 		report(step, true)
 		steps = append(steps, step)

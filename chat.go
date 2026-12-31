@@ -100,6 +100,8 @@ type message struct {
 	// DurationMS is how long a reply took, from request to last word, so including
 	// searches and loading the model.
 	DurationMS int64 `json:"duration_ms,omitempty"`
+	// ReasoningMS is how much of that went into thinking, over all rounds.
+	ReasoningMS int64 `json:"reasoning_ms,omitempty"`
 	// TokensPerSecond is the model's writing speed as reported upstream, thinking
 	// included. Unknown for a stopped reply. Stored only, not shown.
 	TokensPerSecond float64 `json:"tokens_per_second,omitempty"`
@@ -256,7 +258,17 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	var reply, reasoning strings.Builder // accumulated over all rounds for persistence
 	var steps []toolStep
 	var speed genTimings // summed over all rounds
-	streamErr := ""      // failure to report to the browser
+	// Thinking lasts from the first thought until text or a tool call follows. The
+	// browser times it by the same rule, so its number doesn't change on a reload.
+	var thinkingSince time.Time
+	var thinkingTime time.Duration
+	stopThinking := func() {
+		if !thinkingSince.IsZero() {
+			thinkingTime += time.Since(thinkingSince)
+			thinkingSince = time.Time{}
+		}
+	}
+	streamErr := "" // failure to report to the browser
 	searching := req.WebSearch
 
 	// Each round is one model call. The model may ask for tools, whose results go
@@ -307,6 +319,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		var calls []toolCall
 		var timings genTimings
 		calls, timings, streamErr = readChatStream(resp.Body, func(content, thought string) {
+			if thought != "" && thinkingSince.IsZero() {
+				thinkingSince = time.Now()
+			}
+			if content != "" {
+				stopThinking()
+			}
 			// Text from separate rounds must not run together.
 			if content != "" && roundText.Len() == 0 && reply.Len() > 0 {
 				content = "\n\n" + content
@@ -340,10 +358,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			break
 		}
 
+		stopThinking()
 		done := runCalls(r.Context(), &pages, round, calls, func(step toolStep, finished bool) {
 			event := map[string]any{
 				"id": step.ID, "name": step.Name, "arguments": step.Arguments,
 				"done": finished, "failed": step.Failed, "sources": step.Sources,
+				"duration_ms": step.DurationMS,
 			}
 			if step.Name == calcToolName {
 				event["result"] = step.Result // short, unlike pages and search results
@@ -371,6 +391,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 		upstreamMsgs = append(upstreamMsgs, msgs...)
 	}
+	stopThinking()
 	if streamErr != "" {
 		log.Printf("/api/chat: incomplete stream: %s", streamErr)
 	}
@@ -387,6 +408,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			answer := message{
 				Content: reply.String(), Reasoning: reasoning.String(), Steps: steps,
 				Time: finished, DurationMS: finished.Sub(started).Milliseconds(), TokensPerSecond: speed.perSecond(),
+				ReasoningMS: thinkingTime.Milliseconds(),
 			}
 			if regenerate {
 				err = st.replaceReply(cid, convID, req.Model, req.RegenerateTurn, replaced, answer)

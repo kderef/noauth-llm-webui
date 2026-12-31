@@ -17,6 +17,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Empty-chat greeting is CSS-driven:** it shows when `#log` has no child nodes at all (`:empty`), so never leave whitespace or placeholders in `#log`. `body.booting` hides it until the last chat is restored.
 - **Rendering replaces everything inside a reply:** add notices and the row with the copy and regenerate icons (`appendActions`) only after the final `renderAssistant()`.
 - **Message times:** `time` (user: arrived, reply: finished), `duration_ms` (whole turn, with searches and model loading) and `tokens_per_second` are stored per message and never sent upstream. The speed is stored only, by the user's choice "for now": don't show it unasked. During a live turn `app.js` measures time and duration itself; after a reload the stored values show. Older messages have none.
+- **Thinking and tool times:** `reasoning_ms` on the reply, `duration_ms` on each step (at least 1, so 0 means unknown). Thinking runs from the first thought until text or a tool call; `stopThinking` in `chat.go` and `setActivity()` in `app.js` must keep the same rule, or the number changes on reload. The wait before the first thought (model loading) is not counted. Live times are updated by `tick()`, which must only touch the time label.
 - **Regenerate** works on any turn, from the user message or its reply, and replaces everything after that user message (the UI asks first when later turns would go). It sends `regenerate_turn` (that message's number), `seen_turns` (how many user messages the page shows) and no messages. The server answers 409 if the chat has a different number of turns, and `replaceReply()` re-checks under the lock; the old messages stay until the new reply has text. Turns from before files were stored may be marked `lost_images` and are refused.
 - **The sidebar DOM is a filtered view:** search hides rows, so ask `findConv(id)` whether a chat exists, never the DOM.
 - **Model warm/cold state goes stale:** `refreshModelStates()` re-reads it after each turn without touching the selection; `loadModels()` also picks a model, so don't use it for a refresh.
@@ -48,7 +49,7 @@ How it works:
 - **Page length:** 15,000 characters per page, 30,000 per reply. The latest reply keeps its pages in full in the history; for older ones upstream gets the first 1,500 (`clipOldPages`), the stored copy stays whole.
 - **`htmltext.go` is a hand-written tag reader**, because Go's HTML parser is not in the stdlib. It prefers `<main>` and drops menus. Pages that need JavaScript, PDFs and encodings other than UTF-8 and Western European give a clear error.
 - **A failed search is a tool result**, not a failed turn. SearXNG answers 200 with zero results when engines block it; `unresponsive_engines` tells that apart from "nothing found".
-- SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources}}`, sent before and after each call; `result` too, for `calculate` only.
+- SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources, duration_ms}}`, sent before and after each call; `result` too, for `calculate` only.
 
 Facts, tested on `qwen4-radiance`:
 

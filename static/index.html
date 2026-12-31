@@ -88,6 +88,9 @@
   details.reasoning summary:hover { color: var(--fg); }
   details.reasoning p { white-space: pre-wrap; margin: 0.5rem 0 0; padding-left: 1.2rem; }
 
+  .elapsed { flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .elapsed:empty { display: none; }
+
   /* web searches share the look of the reasoning block above them */
   details.searches ul { list-style: none; margin: 0.15rem 0 0.75rem; padding-left: 1.2rem; }
   details.searches p + ul:last-child { margin-bottom: 0; }

@@ -165,11 +165,26 @@ function createCopyButton(label, text) {
   return btn;
 }
 
-// "4.2 s", "42 s" or "1 min 5 s".
+// "<0.1 s", "4.2 s", "42 s" or "1 min 5 s".
 function formatDuration(ms) {
+  if (ms < 50) return `<${(0.1).toLocaleString()} s`;
   if (ms < 9950) return `${(ms / 1000).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
   const seconds = Math.round(ms / 1000);
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+// Running time beside "Thinking" or a tool, in whole seconds so it doesn't flicker.
+// Only its text changes on a tick: a full render would restart the dots.
+function showRunningTime(el, ms) {
+  const seconds = Math.floor(ms / 1000);
+  const text = seconds ? `· ${formatDuration(seconds * 1000).replace(/[.,]0/, "")}` : "";
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function createTimeLabel() {
+  const el = document.createElement("span");
+  el.className = "elapsed";
+  return el;
 }
 
 // When a message was sent or a reply finished, and how long the reply took. The
@@ -293,11 +308,12 @@ async function loadModels() {
 }
 
 // Collapsed <details> block shown above a message's content inside its bubble.
-function createStoredReasoningBlock(text) {
+function createStoredReasoningBlock(text, duration) {
   const details = document.createElement("details");
   details.className = "reasoning";
   const summary = document.createElement("summary");
-  summary.textContent = "Thought process";
+  // Replies from before this was timed have no duration.
+  summary.textContent = duration ? `Thought for ${formatDuration(duration)}` : "Thought process";
   const p = document.createElement("p");
   p.textContent = text;
   details.append(summary, p);
@@ -321,6 +337,8 @@ function createSearchBlock() {
   const list = document.createElement("div");
   details.append(summary, list);
   const steps = new Map(); // call id -> latest state
+  const time = createTimeLabel();
+  let runningSince = 0;
 
   const labelsOf = (step) => toolLabels[step.name] || toolLabels.web_search;
   const subjectOf = (step) => {
@@ -343,6 +361,13 @@ function createSearchBlock() {
     return parts.map((p, i) => (i ? p[0].toLowerCase() + p.slice(1) : p)).join(", ");
   };
 
+  // Calls run one after another, so their times add up. Stored steps from before
+  // they were timed have none.
+  const totalTime = () => [...steps.values()].reduce((sum, s) => sum + (s.duration_ms || 0), 0);
+  const tick = () => {
+    if ([...steps.values()].some((s) => !s.done)) showRunningTime(time, totalTime() + performance.now() - runningSince);
+  };
+
   // busy adds dots: a tool is running, or the model is reading the results.
   const render = (busy) => {
     const all = [...steps.values()];
@@ -355,13 +380,16 @@ function createSearchBlock() {
     } else {
       label = `${summarize(all.filter((s) => !s.failed))} `;
     }
-    summary.replaceChildren(label, ...(busy ? [createDots()] : []));
+    if (running) tick();
+    else time.textContent = totalTime() ? `· ${formatDuration(totalTime())}` : "";
+    summary.replaceChildren(label, time, ...(busy ? [createDots()] : []));
 
     list.replaceChildren(...all.flatMap((step) => {
       const title = document.createElement("p");
       title.textContent = subjectOf(step);
       if (step.name === "calculate" && step.done && !step.failed) title.append(` = ${step.result}`);
       else if (step.done && !step.sources?.length) title.append(`: ${step.failed ? labelsOf(step).failed : "no results"}`);
+      if (step.duration_ms) title.append(` · ${formatDuration(step.duration_ms)}`);
       const links = document.createElement("ul");
       for (const { title, url } of step.sources || []) {
         const li = document.createElement("li");
@@ -379,9 +407,10 @@ function createSearchBlock() {
   };
   const update = (step, busy) => {
     steps.set(step.id, step);
+    if (!step.done) runningSince = performance.now();
     render(busy);
   };
-  return { details, update, render };
+  return { details, update, render, tick };
 }
 
 // SVG is text, and goes to the model as such.
@@ -464,7 +493,7 @@ function createFileRow(files) {
   return row;
 }
 
-function appendMsg(role, text, { reasoning, steps, files, ...actions } = {}) {
+function appendMsg(role, text, { reasoning, reasoningTime, steps, files, ...actions } = {}) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   if (role === "user") {
@@ -486,7 +515,7 @@ function appendMsg(role, text, { reasoning, steps, files, ...actions } = {}) {
       for (const step of steps) search.update({ ...step, done: true }, false);
       div.prepend(search.details);
     }
-    if (reasoning) div.prepend(createStoredReasoningBlock(reasoning));
+    if (reasoning) div.prepend(createStoredReasoningBlock(reasoning, reasoningTime));
     if (role === "assistant" && text) appendActions(div, text, actions);
   }
   log.appendChild(div);
@@ -659,11 +688,10 @@ function createLoadingIndicator() {
 function createReasoningBlock() {
   const details = document.createElement("details");
   details.className = "reasoning";
-  const summary = document.createElement("summary");
-  summary.append(document.createTextNode("Thinking "), createDots());
+  const summary = document.createElement("summary"); // filled by setActivity()
   const p = document.createElement("p");
   details.append(summary, p);
-  return { details, summary, p };
+  return { details, summary, p, time: createTimeLabel() };
 }
 
 function nearBottom() {
@@ -788,6 +816,8 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   let reasoningBlock = null;
   let searchBlock = null;
   let activity = null; // what the dots show: "reasoning", "search", or null
+  let activitySince = 0;
+  let thinkingTime = 0; // ms, without the thinking going on now
   let rawText = ""; // full accumulated markdown for the assistant message
   let streamError = null; // set when the server emits an in-stream error event
   let warning = null; // reply is complete, but the server could not save it
@@ -815,10 +845,20 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   // With web search the model can alternate between thinking and searching.
   const setActivity = (now) => {
     if (now === activity) return;
+    if (activity === "reasoning") thinkingTime += performance.now() - activitySince;
     activity = now;
-    reasoningBlock?.summary.replaceChildren(...(now === "reasoning" ? ["Thinking ", createDots()] : ["Thought process"]));
+    activitySince = performance.now();
+    tick();
+    reasoningBlock?.summary.replaceChildren(
+      ...(now === "reasoning" ? ["Thinking ", reasoningBlock.time, createDots()] : [`Thought for ${formatDuration(thinkingTime)}`]),
+    );
     searchBlock?.render(now === "search");
   };
+  const tick = () => {
+    if (activity === "reasoning") showRunningTime(reasoningBlock.time, thinkingTime + performance.now() - activitySince);
+    if (activity === "search") searchBlock.tick();
+  };
+  const ticker = setInterval(tick, 200);
   const renderAssistant = () => {
     // A frame still queued from the last delta would wipe notices added later.
     cancelAnimationFrame(renderFrame);
@@ -951,6 +991,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   } finally {
     hideLoading();
     setActivity(null);
+    clearInterval(ticker);
     streams.delete(id);
     updateComposer();
     refreshModelStates();
@@ -1195,6 +1236,7 @@ async function loadConversation(id, { keepScroll = false } = {}) {
       if (m.role === "user") prompt = m;
       appendMsg(m.role, String(m.content ?? ""), {
         reasoning: m.reasoning ? String(m.reasoning) : undefined,
+        reasoningTime: m.reasoning_ms,
         steps: m.steps,
         time: m.time,
         duration: m.duration_ms,
