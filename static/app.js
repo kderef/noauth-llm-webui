@@ -615,11 +615,14 @@ async function deleteConversation(id) {
     // delete
     const res = await fetch(`/api/conversations/${id}`, { method: "DELETE", headers: { "X-Client-ID": clientId } });
     if (!res.ok && res.status !== 204) throw new Error(await apiError(res));
+    if (id === convId) {
+      log.innerHTML = "";
+      convId = uuid(); // deleted the open chat; next message creates a fresh one
+    }
+    refreshConversations();
   } catch (e) {
     appendMsg("error", `Delete failed: ${e.message}`);
   }
-  if (id === convId) startNewChat();
-  else refreshConversations();
 }
 
 async function startNewChat() {
