@@ -226,8 +226,8 @@ Chosen by the user: own domain, `chat.example.com`, DNS in the registrar's porta
 The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so the family can always reach it, while Radiance stays on the PC. Decided 2026-12-31 for convenience: it saves no electricity.
 
 - [x] `nas/`: own compose file, SearXNG settings and `build.sh` (arm64 images built on the PC)
-- [ ] The user tests Wake-on-LAN and whether Radiance survives suspend. If not, stop here.
-- [ ] Keep the PC awake during chats: GNOME suspends when idle and doesn't count network requests.
+- [x] Wake-on-LAN, set up by the user and tested from a phone app on 2026-12-31. Radiance answered after waking.
+- [ ] **Next:** keep the PC awake during chats. GNOME suspends after 30 minutes without keyboard or mouse and doesn't count network requests. Proposed to the user, not built or agreed in detail: a small service on the PC (not in the app, which moves to the NAS) that holds a sleep inhibitor while Radiance is answering and for 15 minutes after. An open page must not count: it polls `/api/online`, and `/api/models` while the server is offline. Ask before installing anything on the PC.
 - [ ] Wake the PC when a message is sent, not on page load. Wake packets don't leave Docker's bridge network by themselves.
 - [ ] Move over, with HTTPS: DSM uses ports 80 and 443. Same domain and port, or browsers get new client ids and lose their chats.
 
@@ -239,6 +239,10 @@ Facts:
 - `TZ` replaces the `/etc/localtime` mount there; the embedded `time/tzdata` makes it work on `scratch`.
 - Tested on the PC with amd64 images: search, chat, saving, time zone. **The arm64 images have never been run.**
 - Idle memory: app under 10 MB, Caddy 15 MB, SearXNG 100-130 MB.
+- The PC's firewall (Fedora Workstation default) already allows ports 1025-65535, and Radiance listens on all addresses, so the NAS can reach port 8000.
+- Wake-on-LAN is set in NetworkManager (`802-3-ethernet.wake-on-lan magic`), so it survives restarts. The PC uses real suspend (`deep`), from which the network card wakes it.
+- After waking, the containers kept running and the first answer took 7.9 s, nearly all of it loading a cold model. The kernel's `amdgpu ... MODE1 reset` lines appeared on that successful wake too, so they alone don't mean a fault.
+- **Not tested yet:** a sleep of hours (this one was 15 seconds), and a model that was loaded before the sleep: the test question went to a cold one.
 
 ## Run / deploy
 
