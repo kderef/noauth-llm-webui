@@ -22,7 +22,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 | Path | Role |
 |---|---|
-| `main.go` | `newMux()` (returns `http.Handler`) builds all routes + request logging; `main()` listens |
+| `main.go` | `newMux()` (returns `http.Handler`) builds all routes + request logging; `main()` loads `.env`, checks `RADIANCE_API_KEY`, listens |
 | `chat.go` | `/api/models`, `/api/chat` SSE proxy: delta normalization, effort whitelist, history injection, persistence, auto-title |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
@@ -56,6 +56,11 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 ## Run / deploy
 
 ```sh
+# Option 1: use .env (git-ignored, copy from template)
+cp .env.example .env   # then edit RADIANCE_API_KEY=...
+go run .
+
+# Option 2: inline env var (takes precedence over .env)
 RADIANCE_API_KEY=... go run .    # http://localhost:6969 , healthz at /healthz
 # LAN access (needs root, user runs it):
 sudo firewall-cmd --add-port=6969/tcp --permanent && sudo firewall-cmd --reload

@@ -1,5 +1,8 @@
 # build artifacts
 /simple-llm-interface
 
+# local config (API keys)
+.env
+
 # runtime data (per-client conversations/uploads)
 /data/

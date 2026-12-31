@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"embed"
 	"encoding/json"
+	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -15,6 +19,7 @@ import (
 var staticFS embed.FS
 
 func main() {
+	loadDotEnv(".env")
 	if os.Getenv("RADIANCE_API_KEY") == "" {
 		log.Fatal("RADIANCE_API_KEY is not set; see README.md")
 	}
@@ -108,4 +113,51 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// loadDotEnv reads KEY=VALUE lines from path and sets them as environment
+// variables that are not already set. A missing file is fine; a malformed line
+// aborts startup rather than silently running without its config.
+func loadDotEnv(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return // no .env: rely on real environment variables
+	}
+	defer f.Close()
+
+	if err := parseDotEnv(f, path); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// parseDotEnv applies KEY=VALUE pairs from r; exported so tests can check the
+// error behavior without killing the test process via log.Fatal.
+func parseDotEnv(r io.Reader, path string) error {
+	scanner := bufio.NewScanner(r)
+	line := 0
+	for scanner.Scan() {
+		line++
+		entry := strings.TrimSpace(scanner.Text())
+		if entry == "" || strings.HasPrefix(entry, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || key == "" {
+			return fmt.Errorf("%s:%d: malformed line (want KEY=VALUE): %s", path, line, entry)
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		// Allow optional quotes around the value.
+		if len(value) >= 2 && (value[0] == '\'' && value[len(value)-1] == '\'' ||
+			value[0] == '"' && value[len(value)-1] == '"') {
+			value = value[1 : len(value)-1]
+		}
+		if os.Getenv(key) != "" {
+			continue // real environment wins over .env
+		}
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("setenv %s: %w", key, err)
+		}
+	}
+	return scanner.Err()
 }
