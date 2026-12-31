@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search) works, reading full pages is still open, see below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search) works, reading full pages is still open. **Next: M6, PDF uploads** (researched, no code yet). Both below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -67,14 +67,14 @@ Facts, tested on `qwen4-radiance`:
 ## Upstream endpoint — VERIFIED
 
 - `http://localhost:8000/v1`, OpenAI-compatible, Bearer key from the required `API_KEY` env var (server-side only; never commit it). Radiance v2.13.0, llama.cpp-style.
-- **Models:** `muse15` (cold), `qwen4-radiance` (resident, 65k ctx), `qwen4-iq3r-df2` (cold). Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
+- **Models** (last seen 2026-12-31): `qwen4-radiance` (resident, 65k ctx), `qwen4-iq3r-df2` (cold, 32k ctx). `muse15` is no longer listed. Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
 - **Reasoning:** arrives as per-chunk `delta.reasoning_content` (mapped); `delta.reasoning` is a duplicate and ignored. No inline `<think>` tags; no `chat_template_kwargs`.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side, omitted when empty/invalid to avoid 400s.
 - **Vision:** multimodal `content[]` with `image_url` data URIs works end-to-end (verified with a red PNG). Undecodable image bytes → upstream 400 "the media could not be used: decoding failed"; server passes bytes through unvalidated.
 
 ## UI checks
 
-Headless Firefox works for screenshots and clicks with no extra packages: `firefox --headless --no-remote --profile <tmp> --remote-debugging-port N`, then speak WebDriver BiDi from Node 22's built-in `WebSocket` (`ws://127.0.0.1:N/session`). Use a fake upstream, a spare port and a temp `DATA_DIR`.
+Headless Firefox works for screenshots and clicks with no extra packages: `firefox --headless --no-remote --profile <tmp> --remote-debugging-port N`, then speak WebDriver BiDi from Node 22's built-in `WebSocket` (`ws://127.0.0.1:N/session`). Use a fake upstream, a spare port and a temp `DATA_DIR`. Check that the port is free first: a leftover test server once answered instead of the new build. Firefox opens the Fedora start page first, so ignore its console errors.
 
 ## Sandbox quirks (already hit — don't rediscover)
 
@@ -91,6 +91,31 @@ Headless Firefox works for screenshots and clicks with no extra packages: `firef
 - Commit after each completed milestone; never include unrelated changes. Tick the matching `README.md` checkbox when a goal lands, and record anything learned here before or as part of that commit — don't rely on conversation history.
 - Trust `ls`/git over search indexes: a grep index once returned a phantom file with plausible content. Verify filenames against the working tree before writing docs about them.
 - Security posture: no auth by design (LAN); API key never reaches the browser; all rendered markdown through DOMPurify.
+
+## M6: PDF uploads (next; nothing built yet)
+
+The user asked for "pdf functionality". Family use on the home network: school letters, bills, manuals. Proposed plan, not yet confirmed by the user:
+
+- **Read PDFs in the browser with PDF.js**, vendored like the other libraries. Go stays stdlib only and the Docker image stays `scratch`. Load it with a dynamic `import()` on the first PDF only.
+- **Pages with text:** extract it and send it through the existing `/api/upload` as a text attachment. It then becomes part of the stored message, so follow-ups and Regenerate work.
+- **Scanned pages** (almost no text): render to JPEG and upload as images; the model can read them. Images are not stored, so follow-up questions lose them and Regenerate is refused, as with any image today.
+- **Limits to choose:** text length (all of it is resent every turn; models have 65k or 32k context) and number of scanned pages. Tell both the user and the model when something was cut.
+- **Password-protected or broken files:** show a clear message.
+
+Findings:
+
+- `pdfjs-dist` 6.5.438 (Apache-2.0), `https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz`, downloaded and checked against npm's `sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA==`. Nothing is copied into the repo yet.
+- Sizes: `legacy/build/pdf.min.mjs` 528K, `pdf.worker.min.mjs` 1.3M, `cmaps/` 1.7M (169 files), `standard_fonts/` 816K, `wasm/` 1.4M. The `legacy` build is meant for older browsers. Keep the licence files.
+- `wasm/` holds the scan image decoders (JPEG 2000, JBIG2) and has `*_nowasm_fallback.js` versions. Our CSP has no `wasm-unsafe-eval`, so try the fallbacks before loosening it. Untested.
+- One page image costs about 1,780 prompt tokens at 1130x1600 and 1,056 at 850x1200; `qwen4-radiance` read 36 px text correctly at both.
+- In `app.js`, the file picker refuses anything over 2 MB before upload. That check must not apply to the PDF itself, only to what is uploaded. The server rejects PDFs (images and text only).
+- `pendingAttachments` maps one upload id to one chip. A scan needs one chip for several uploads, also in `restoreFailedDraft()`.
+- From reading the code: a stored text attachment is part of the user message, so after a reload the whole file text shows in the user's bubble. For PDFs that would be a wall of text; show it as a collapsed block with the file name.
+- For making test PDFs: `libreoffice`, `magick`, `pdftotext`, `pdftoppm` and Python PIL are installed; `qpdf` is not.
+
+## Later ideas (discussed, not agreed)
+
+Order suggested to the user: reading web pages (`fetch_url`), weather (Open-Meteo, no key), then family profiles or shared lists. Open questions: do they use Home Assistant or a shared online calendar, and would people switch devices enough to want profiles? Add tools one at a time and test that the model still picks the right one.
 
 ## Docker
 
