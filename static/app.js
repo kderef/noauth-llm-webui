@@ -348,6 +348,14 @@ input.addEventListener("input", () => {
 
 modelSel.addEventListener("change", () => localStorage.setItem("model", modelSel.value));
 
+// Mute the effort control (icon + text) while thinking is off.
+const effortWrap = effortSel.closest(".effort-wrap");
+function updateEffortState() {
+  effortWrap.classList.toggle("effort-off", !effortSel.value);
+}
+effortSel.addEventListener("change", updateEffortState);
+updateEffortState();
+
 // --- conversations sidebar ---
 
 function setActiveConv() {
