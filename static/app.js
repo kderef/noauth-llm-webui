@@ -228,7 +228,6 @@ async function sendMessage(e) {
 
   controller = new AbortController();
   sendBtn.hidden = true;
-  stopBtn.hidden = false;
 
   // Throttle markdown re-renders to one per animation frame.
   let renderPending = false;
@@ -279,6 +278,7 @@ async function sendMessage(e) {
         const dataStr = line.slice(6);
         try {
           const delta = JSON.parse(dataStr);
+          if (delta.reasoning || delta.content) stopBtn.hidden = false; // only once the answer is actually streaming
           if (delta.reasoning) {
             hideLoading();
             if (!reasoningBlock) {
