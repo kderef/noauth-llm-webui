@@ -21,6 +21,21 @@ In Docker the AI server is expected on the same computer, port 8000; set `API_BA
 
 There is no login, so don't forward the port on your router.
 
+### HTTPS
+Optional, and needs a domain. The app stays reachable only on your own network: a public DNS name points to this computer's home address, and a [Caddy](https://caddyserver.com) container gets a Let's Encrypt certificate and renews it.
+
+1. Give this computer a fixed address in your router.
+2. Sign in at [duckdns.org](https://www.duckdns.org) and add a name. It is only used to prove to Let's Encrypt that the domain is yours.
+3. Add two DNS records to your domain:
+
+   | Type | Name | Content |
+   |---|---|---|
+   | `A` | `chat` | this computer's home address |
+   | `CNAME` | `_acme-challenge.chat` | `<your name>.duckdns.org` |
+4. Fill in the HTTPS settings in `.env` (see `.env.example`) and run `docker compose up -d --build`.
+
+If it doesn't work, look at `docker compose logs caddy`. Keep the DuckDNS token private: whoever has it can get a certificate for the same name.
+
 ### Without Docker
 
 ```sh

@@ -1,0 +1,17 @@
+{
+	admin off
+}
+
+# HTTPS for the app. Port 80 redirects here by itself.
+{$HTTPS_DOMAIN} {
+	tls {
+		# _acme-challenge.<domain> is a CNAME to this DuckDNS name, so the token
+		# kept here can't change anything in the real domain.
+		dns duckdns {$DUCKDNS_TOKEN} {
+			override_domain {$DUCKDNS_DOMAIN}
+		}
+		# Ask public DNS whether the record has arrived; the router may cache.
+		resolvers 1.1.1.1 8.8.8.8
+	}
+	reverse_proxy app:6969
+}

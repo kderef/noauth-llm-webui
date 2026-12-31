@@ -52,6 +52,32 @@ services:
       - source: settings
         target: /etc/searxng/settings.yml
 
+  # HTTPS, off unless .env has COMPOSE_PROFILES=https; see README.md.
+  caddy:
+    profiles: [https]
+    build: ./caddy
+    image: simple-llm-interface-caddy
+    pull_policy: build
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      HTTPS_DOMAIN: ${HTTPS_DOMAIN:-}
+      DUCKDNS_DOMAIN: ${DUCKDNS_DOMAIN:-}
+      DUCKDNS_TOKEN: ${DUCKDNS_TOKEN:-}
+    volumes:
+      - caddy-data:/data # certificate and its private key
+    tmpfs: [/config]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  caddy-data:
+
 configs:
   settings:
     content: |
