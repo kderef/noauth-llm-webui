@@ -188,9 +188,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 		data := strings.TrimPrefix(line, "data: ")
 		if data == "[DONE]" {
-			fmt.Fprintf(w, "event: done\ndata: {}\n\n")
-			flusher.Flush()
-			break
+			break // the single done event is emitted after persistence, below
 		}
 
 		var chunk upstreamChunk
@@ -219,9 +217,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 
 		if chunk.Choices[0].FinishReason != nil {
-			fmt.Fprintf(w, "event: done\ndata: {}\n\n")
-			flusher.Flush()
-			break
+			break // the single done event is emitted after persistence, below
 		}
 	}
 
@@ -236,6 +232,11 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			log.Printf("/api/chat: persist turn: %v", err)
 		}
 	}
+
+	// Done is emitted only after the turn is persisted, so a client that refreshes
+	// its conversation list on "done" always sees the new title/messages.
+	fmt.Fprintf(w, "event: done\ndata: {}\n\n")
+	flusher.Flush()
 }
 
 // Attachments are folded into the last user message:

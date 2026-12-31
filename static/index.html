@@ -8,7 +8,7 @@
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
-  body { font-family: system-ui, sans-serif; background: #111; color: #ddd; margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  body { font-family: system-ui, sans-serif; background: #111; color: #ddd; margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: row; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
   header { padding: 0.75rem 1rem; border-bottom: 1px solid #333; display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
   h1 { font-size: 1rem; margin: 0; margin-right: auto; }
   select, button { background: #222; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 0.35rem 0.6rem; font-size: 0.9rem; cursor: pointer; }
@@ -43,6 +43,25 @@
   .chip { background: #2a3d55; border-radius: 6px; padding: 0.2rem 0.5rem; font-size: 0.75rem; display: flex; gap: 0.3rem; align-items: center; max-width: 8rem; }
   .chip .x { cursor: pointer; color: #f88; font-weight: bold; background: none; border: none; padding: 0 0.2rem; font-size: 0.9rem; }
 
+  /* sidebar */
+  #sidebar { width: 15rem; flex-shrink: 0; border-right: 1px solid #333; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; overflow-y: auto; }
+  #newChat { width: 100%; text-align: left; }
+  .conv-item { display: flex; align-items: center; gap: 0.4rem; padding: 0.4rem 0.5rem; border-radius: 6px; cursor: pointer; font-size: 0.85rem; color: #ccc; }
+  .conv-item:hover { background: #222; }
+  .conv-item.active { background: #2a3d55; color: #fff; }
+  .conv-item .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv-item .del { background: none; border: none; color: #888; cursor: pointer; font-size: 0.95rem; padding: 0 0.2rem; line-height: 1; }
+  .conv-item .del:hover { color: #f88; }
+  #chatCol { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #menuBtn { display: none; }
+
+  /* sidebar becomes an overlay drawer on narrow screens */
+  @media (max-width: 768px) {
+    #menuBtn { display: block; }
+    #sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 10; background: #111; transform: translateX(-100%); transition: transform 0.2s ease; padding-top: calc(0.75rem + env(safe-area-inset-top)); }
+    body.sidebar-open #sidebar { transform: none; box-shadow: 2px 0 12px rgba(0, 0, 0, 0.5); }
+  }
+
   /* mobile */
   @media (max-width: 640px) {
     header { gap: 0.5rem; padding: 0.5rem 0.75rem; }
@@ -54,8 +73,14 @@
 </style>
 </head>
 <body>
+<aside id="sidebar">
+  <button type="button" id="newChat">＋ New chat</button>
+  <nav id="convList"></nav>
+</aside>
+<div id="chatCol">
 <header>
-  <h1>Simple LLM Interface</h1>h1>
+  <button type="button" id="menuBtn" title="Conversations">☰</button>
+  <h1>Simple LLM Interface</h1>
   <label for="model">Model</label>
   <select id="model"></select>
   <label for="effort">Thinking</label>
@@ -77,6 +102,7 @@
   <button type="submit" id="send">Send</button>
   <button type="button" id="stop" hidden>Stop</button>
 </form>
+</div>
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/purify.min.js"></script>
 <script src="/vendor/highlight.min.js"></script>

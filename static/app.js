@@ -10,10 +10,37 @@ const stopBtn = document.getElementById("stop");
 const attachBtn = document.getElementById("attachBtn");
 const fileInput = document.getElementById("fileInput");
 const attachRow = document.getElementById("attachRow");
+const convList = document.getElementById("convList");
+const newChatBtn = document.getElementById("newChat");
+const menuBtn = document.getElementById("menuBtn");
 
 let controller = null;
 // pending uploads: attachment_id -> {name, is_text}
 const pendingAttachments = new Map();
+
+// Client identity for conversation storage. crypto.randomUUID requires a secure
+// context, which plain-HTTP LAN access (http://<ip>:6969) is not — fall back to
+// getRandomValues so the id works from any device on the network.
+function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0"));
+  return `${h.slice(0, 4).join("")}-${h.slice(4, 6).join("")}-${h.slice(6, 8).join("")}-${h.slice(8, 10).join("")}-${h.slice(10, 16).join("")}`;
+}
+
+function getClientId() {
+  let id = localStorage.getItem("client_id");
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
+    id = uuid();
+    localStorage.setItem("client_id", id);
+  }
+  return id;
+}
+const clientId = getClientId();
+
+let convId = localStorage.getItem("last_conv_id") || uuid();
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -125,7 +152,7 @@ fileInput.addEventListener("change", async () => {
       });
       const res = await fetch("/api/upload", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
         body: JSON.stringify({ name: file.name, mime: file.type, data }),
       });
       if (!res.ok) {
@@ -189,9 +216,10 @@ async function sendMessage(e) {
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
       body: JSON.stringify({
         model: modelSel.value,
+        conversation_id: convId,
         messages: [{ role: "user", content }],
         reasoning_effort: effortSel.value || undefined,
         attachment_ids: attachmentIds.length ? attachmentIds : undefined,
@@ -253,6 +281,9 @@ async function sendMessage(e) {
     controller = null;
     sendBtn.hidden = false;
     stopBtn.hidden = true;
+    // Server persists the turn before emitting "done", so the list is safe to
+    // refresh here even on aborts/errors (title may lag one turn; harmless).
+    refreshConversations();
     input.focus();
   }
 }
@@ -277,4 +308,94 @@ input.addEventListener("input", () => {
 
 modelSel.addEventListener("change", () => localStorage.setItem("model", modelSel.value));
 
+// --- conversations sidebar ---
+
+function setActiveConv() {
+  for (const el of convList.children) {
+    el.classList.toggle("active", el.dataset.id === convId);
+  }
+}
+
+async function refreshConversations() {
+  try {
+    const res = await fetch("/api/conversations", { headers: { "X-Client-ID": clientId } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    convList.innerHTML = "";
+    for (const c of data.conversations || []) {
+      const item = document.createElement("div");
+      item.className = "conv-item";
+      item.dataset.id = c.id;
+      const title = document.createElement("span");
+      title.className = "title";
+      title.textContent = c.title || "New chat";
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "del";
+      del.textContent = "×";
+      del.title = "Delete conversation";
+      del.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteConversation(c.id);
+      });
+      item.append(title, del);
+      item.addEventListener("click", () => loadConversation(c.id));
+      convList.appendChild(item);
+    }
+    setActiveConv();
+  } catch (e) {
+    console.warn("conversation list:", e.message);
+  }
+}
+
+async function loadConversation(id) {
+  try {
+    const res = await fetch(`/api/conversations/${id}`, { headers: { "X-Client-ID": clientId } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const conv = await res.json();
+    convId = conv.id;
+    localStorage.setItem("last_conv_id", convId);
+    log.innerHTML = "";
+    for (const m of conv.messages || []) appendMsg(m.role, String(m.content ?? ""));
+    log.scrollTop = 0; // history loads top-down; stay at the start
+    setActiveConv();
+    closeSidebar();
+  } catch (e) {
+    console.warn("load conversation:", e.message);
+  }
+}
+
+async function deleteConversation(id) {
+  if (!confirm("Delete this conversation?")) return;
+  try {
+    const res = await fetch(`/api/conversations/${id}`, { method: "DELETE", headers: { "X-Client-ID": clientId } });
+    if (!res.ok && res.status !== 204) throw new Error(`HTTP ${res.status}`);
+  } catch (e) {
+    appendMsg("error", `Delete failed: ${e.message}`);
+  }
+  if (id === convId) startNewChat();
+  else refreshConversations();
+}
+
+function startNewChat() {
+  convId = uuid();
+  localStorage.setItem("last_conv_id", convId);
+  log.innerHTML = "";
+  setActiveConv(); // nothing matches the fresh id — clears any highlight
+  closeSidebar();
+}
+
+function closeSidebar() {
+  document.body.classList.remove("sidebar-open");
+}
+
+newChatBtn.addEventListener("click", startNewChat);
+menuBtn.addEventListener("click", () => document.body.classList.toggle("sidebar-open"));
+
 loadModels();
+refreshConversations().then(() => {
+  // Restore the last conversation if it still exists server-side; a dangling id
+  // simply gets created on the next send.
+  const last = localStorage.getItem("last_conv_id");
+  if (last) loadConversation(last);
+});
