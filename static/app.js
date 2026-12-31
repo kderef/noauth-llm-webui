@@ -34,7 +34,7 @@ const failedDrafts = new Map();
 let conversations = [];
 // Bumped on every navigation so a slow response can't replace a newer choice.
 let navSeq = 0;
-// pending uploads: attachment_id -> {name, is_image}
+// pending uploads: attachment_id -> {name, mime, blob}
 const pendingAttachments = new Map();
 // Chips of files still being uploaded. Send is off until this is empty, or the
 // message would go without them.
@@ -357,14 +357,97 @@ function createSearchBlock() {
   return { details, update, render };
 }
 
-function appendMsg(role, text, { reasoning, steps, canRegenerate } = {}) {
+// SVG is text, and goes to the model as such.
+const isImage = (mime) => mime.startsWith("image/") && !mime.startsWith("image/svg");
+
+function dataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+// A file just sent still has its blob; stored ones have the address in url. They
+// are fetched by script because an <img> can't send the client id.
+async function fileBlob(file) {
+  if (file.blob) return file.blob;
+  const res = await fetch(file.url, { headers: { "X-Client-ID": clientId } });
+  if (!res.ok) throw new Error(await apiError(res));
+  return res.blob();
+}
+
+const viewer = document.getElementById("viewer");
+const viewerBody = document.getElementById("viewerBody");
+
+function openViewer(name, content) {
+  document.getElementById("viewerName").textContent = name;
+  viewerBody.replaceChildren(content);
+  viewer.showModal();
+}
+document.getElementById("viewerClose").addEventListener("click", () => viewer.close());
+viewer.addEventListener("click", (e) => {
+  if (e.target === viewer) viewer.close(); // the backdrop
+});
+viewer.addEventListener("close", () => viewerBody.replaceChildren());
+
+// The files sent with a message: images as thumbnails, others by name. Each opens
+// in the viewer.
+function createFileRow(files) {
+  const row = document.createElement("div");
+  row.className = "files";
+  for (const file of files) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.title = file.name;
+    btn.setAttribute("aria-label", `Open ${file.name}`);
+    row.append(btn);
+    const showName = (note = "") => {
+      btn.className = "file";
+      btn.textContent = file.name + note;
+    };
+    if (isImage(file.mime)) {
+      btn.className = "thumb";
+      const src = fileBlob(file).then(dataUrl);
+      const createImg = async () => {
+        const img = document.createElement("img");
+        img.alt = file.name;
+        img.src = await src;
+        return img;
+      };
+      createImg().then((img) => btn.append(img)).catch(() => {
+        showName(" (not available)");
+        btn.disabled = true;
+      });
+      btn.addEventListener("click", async () => openViewer(file.name, await createImg()));
+    } else {
+      showName();
+      btn.addEventListener("click", async () => {
+        const pre = document.createElement("pre");
+        try {
+          pre.textContent = await (await fileBlob(file)).text();
+        } catch (e) {
+          pre.textContent = `Could not open this file: ${e.message}`;
+        }
+        openViewer(file.name, pre);
+      });
+    }
+  }
+  return row;
+}
+
+function appendMsg(role, text, { reasoning, steps, files, canRegenerate } = {}) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   if (role === "user") {
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    bubble.textContent = text || "(attachments only)";
-    div.append(bubble);
+    if (files?.length) div.append(createFileRow(files));
+    if (text || !files?.length) {
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = text || "(attachments only)"; // from before files were stored
+      div.append(bubble);
+    }
     appendActions(div, text, canRegenerate);
   } else {
     // Content first, then prepend the reasoning block above it — assigning
@@ -455,23 +538,16 @@ async function shrinkImage(file) {
 }
 
 async function uploadFile(file) {
-  // SVG is text, and goes to the model as such.
-  const isPhoto = file.type.startsWith("image/") && file.type !== "image/svg+xml";
-  const upload = isPhoto ? await shrinkImage(file) : file;
+  const upload = isImage(file.type) ? await shrinkImage(file) : file;
   if (upload.size > maxUploadBytes) throw new Error("larger than 2 MB");
-  const data = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result.split(",")[1]); // strip data:...;base64, prefix
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(upload);
-  });
+  const data = (await dataUrl(upload)).split(",")[1]; // strip data:...;base64, prefix
   const res = await fetch("/api/upload", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
     body: JSON.stringify({ name: file.name, mime: upload.type, data }),
   });
   if (!res.ok) throw new Error(await apiError(res));
-  return res.json();
+  return { ...(await res.json()), blob: upload };
 }
 
 // Adds files to the next message, whether picked, pasted or dropped.
@@ -483,7 +559,7 @@ async function attachFiles(files) {
     try {
       const info = await uploadFile(file);
       if (!uploadingChips.has(chip)) continue;
-      pendingAttachments.set(info.id, { name: info.name, is_image: info.mime.startsWith("image/") });
+      pendingAttachments.set(info.id, { name: info.name, mime: info.mime, blob: info.blob });
       finishChip(chip, info.id);
     } catch (e) {
       if (!uploadingChips.delete(chip)) continue;
@@ -665,9 +741,8 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   const seenTurns = regenerateTurn && log.querySelectorAll(".msg.user").length;
   // Notices from an earlier attempt are not worth restoring.
   const replaced = regenerateTurn ? cutAfterTurn(regenerateTurn).filter((n) => !n.classList.contains("error")) : [];
-  // Images aren't stored, so a reply to them can't be redone.
-  const canRegenerate = !attachments.some(([, info]) => info.is_image);
-  const userDiv = regenerateTurn ? null : appendMsg("user", content, { canRegenerate });
+  const files = attachments.map(([, info]) => info);
+  const userDiv = regenerateTurn ? null : appendMsg("user", content, { files, canRegenerate: true });
   const assistantDiv = appendMsg("assistant", "");
   let loadingEl = createLoadingIndicator();
   assistantDiv.appendChild(loadingEl);
@@ -822,7 +897,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
     keepingScroll(() => {
       renderAssistant(); // final render without further throttling
       if (warning) appendStreamNotice(assistantDiv, warning);
-      if (rawText) appendActions(assistantDiv, rawText, canRegenerate && !warning);
+      if (rawText) appendActions(assistantDiv, rawText, !warning);
       if (warning) userDiv?.querySelector(".regenerate")?.remove(); // the server doesn't have it
     });
   } catch (e) {
@@ -832,7 +907,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
       keepingScroll(() => {
         renderAssistant();
         if (!aborted) appendStreamNotice(assistantDiv, `Error: ${e.message}`);
-        appendActions(assistantDiv, rawText, canRegenerate);
+        appendActions(assistantDiv, rawText, true);
       });
     } else {
       // Nothing came back, so the server saved nothing: undo the send.
@@ -1091,8 +1166,9 @@ async function loadConversation(id, { keepScroll = false } = {}) {
       appendMsg(m.role, String(m.content ?? ""), {
         reasoning: m.reasoning ? String(m.reasoning) : undefined,
         steps: m.steps,
-        // Same rule as the server: not when the prompt had images.
-        canRegenerate: !!prompt?.content && !prompt.lost_images,
+        files: m.files?.map((f) => ({ ...f, url: `/api/conversations/${conv.id}/files/${f.id}` })),
+        // Same rule as the server: not when the prompt had images that are lost.
+        canRegenerate: !!(prompt?.content || prompt?.files) && !prompt.lost_images,
       });
     }
     if (live) {

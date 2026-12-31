@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -84,8 +84,10 @@ type message struct {
 	// Reasoning is stored so thinking blocks survive a reload; it is display-only
 	// and never sent back upstream.
 	Reasoning string `json:"reasoning,omitempty"`
-	// LostImages marks a stored user message that was sent with images. Those are
-	// not kept, so its reply can't be regenerated faithfully.
+	// Files were sent with a user message. Upstream gets them through userContent.
+	Files []storedFile `json:"files,omitempty"`
+	// LostImages marks a user message from before files were stored: its images are
+	// gone, so its reply can't be regenerated faithfully.
 	LostImages bool `json:"lost_images,omitempty"`
 	// Steps are the tool calls behind an assistant reply. They live inside the reply
 	// so that a turn stays one user and one assistant message; toolMessages expands
@@ -136,6 +138,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	for i := range req.Messages {
 		req.Messages[i].Reasoning = "" // storage-only fields, never forwarded
 		req.Messages[i].LostImages = false
+		req.Messages[i].Files = nil // set from AttachmentIDs only
 		req.Messages[i].Steps = nil
 	}
 
@@ -156,7 +159,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 
 	// The client sends only the newest user message(s); stored history is injected
 	// server-side so upstream always sees the full thread.
-	var history []any
+	var stored []message
 	var pages pageReader
 	var replaced []message // the reply being regenerated and all that follows it
 	isNewConv := false
@@ -176,21 +179,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 				end := turnEnd(conv.Messages, req.RegenerateTurn)
 				conv.Messages, replaced = conv.Messages[:end], conv.Messages[end:]
 			}
-			for i, m := range conv.Messages {
-				if m.Role == "user" {
-					pages.note(contentToString(m.Content))
-				}
-				for _, s := range m.Steps {
-					pages.noteStep(s)
-				}
-				// Only the latest reply keeps its pages in full. It is the last message,
-				// or the one before that when regenerating.
-				if i < len(conv.Messages)-2 {
-					m.Steps = clipOldPages(m.Steps)
-				}
-				history = append(history, toolMessages(m.Steps)...)
-				history = append(history, message{Role: m.Role, Content: m.Content})
-			}
+			stored = conv.Messages
 			// A record pre-created by the "New chat" button exists but has no
 			// messages yet — its first turn still counts as new.
 			isNewConv = len(conv.Messages) == 0
@@ -205,12 +194,31 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	if req.WebSearch {
 		upstreamMsgs = append(upstreamMsgs, message{Role: "system", Content: searchPrompt(time.Now())})
 	}
-	upstreamMsgs = append(upstreamMsgs, history...)
-	for _, m := range req.Messages {
-		upstreamMsgs = append(upstreamMsgs, m)
+	thread := append(slices.Clone(stored), req.Messages...)
+	old := oldImages(thread)
+	titleText := "" // what the model bases the title on
+	for i, m := range thread {
+		content := m.Content
 		if m.Role == "user" {
-			pages.note(contentToString(m.Content))
+			content = userContent(m, old, func(id string) ([]byte, error) { return st.readFile(cid, convID, id) })
+			text := contentToString(content)
+			pages.note(text)
+			if titleText == "" {
+				if titleText = text; text == "" {
+					titleText = m.titleText()
+				}
+			}
 		}
+		for _, s := range m.Steps {
+			pages.noteStep(s)
+		}
+		// Only the latest reply keeps its pages in full. It is the last stored message,
+		// or the one before that when regenerating.
+		if i < len(stored)-2 {
+			m.Steps = clipOldPages(m.Steps)
+		}
+		upstreamMsgs = append(upstreamMsgs, toolMessages(m.Steps)...)
+		upstreamMsgs = append(upstreamMsgs, message{Role: m.Role, Content: content})
 	}
 
 	payload := map[string]any{"model": req.Model, "stream": true}
@@ -361,7 +369,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 				// Title refresh happens in the background so it never delays "done".
 				// The meta event tells the client a rewrite may still land after this
 				// stream closes, so it can poll for the final sidebar title.
-				go generateTitle(st, baseURL, apiKey, cid, convID, req.Model, firstUserText(req.Messages), reply.String())
+				go generateTitle(st, baseURL, apiKey, cid, convID, req.Model, titleText, reply.String())
 				sendEvent(w, "meta", map[string]any{"title_pending": true})
 			}
 		}
@@ -455,8 +463,8 @@ func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (ca
 
 // cannotRegenerate explains why the reply to user message number turn can't be
 // redone, or returns "" when it can: the browser must have seen every turn (see
-// SeenTurns), and the message must have been sent without images. Older records
-// lack the LostImages mark, but a message without text can only have been images.
+// SeenTurns), and the message must not have lost its images. The oldest records
+// lack the LostImages mark, but a message with neither text nor files had images.
 func cannotRegenerate(msgs []message, turn, seen int) string {
 	if seen == 0 {
 		seen = turn
@@ -465,7 +473,7 @@ func cannotRegenerate(msgs []message, turn, seen int) string {
 	if end < 0 || countUserMessages(msgs) != seen {
 		return "this chat changed since it was opened; reopen it and try again"
 	}
-	if msgs[end-1].LostImages || contentToString(msgs[end-1].Content) == "" {
+	if m := msgs[end-1]; m.LostImages || contentToString(m.Content) == "" && len(m.Files) == 0 {
 		return "the images sent with this message are no longer available; send it again instead"
 	}
 	return ""
@@ -521,15 +529,6 @@ func upstreamErrorText(raw json.RawMessage) string {
 func isTooLarge(err error) bool {
 	var tooLarge *http.MaxBytesError
 	return errors.As(err, &tooLarge)
-}
-
-func firstUserText(msgs []message) string {
-	for _, m := range msgs {
-		if m.Role == "user" {
-			return contentToString(m.Content)
-		}
-	}
-	return ""
 }
 
 // truncateRunes clips s to at most n runes without splitting a character.
@@ -615,54 +614,4 @@ func generateTitle(st *store, baseURL, apiKey, clientID, convID, model, userText
 	} else {
 		log.Printf("title %s: set to %q", convID, title)
 	}
-}
-
-// Attachments are folded into the last user message:
-//   - images become OpenAI-style image_url data-URI parts (all upstream models report vision)
-//   - text files inline as a fenced block in a text part
-//
-// Other types are rejected (extraction deferred to v2). Uploads stay in memory
-// until the turn is kept (dropUploads), so a failed send can be retried.
-func attachUploads(req *chatRequest) error {
-	if len(req.AttachmentIDs) == 0 {
-		return nil
-	}
-
-	parts := make([]interface{}, 0, len(req.AttachmentIDs)+1)
-	for i, id := range req.AttachmentIDs {
-		u, ok := getUpload(id)
-		if !ok {
-			return fmt.Errorf("attachment %d not found or expired", i+1)
-		}
-
-		switch {
-		case strings.HasPrefix(u.Mime, "image/"):
-			parts = append(parts, map[string]any{
-				"type":      "image_url",
-				"image_url": map[string]string{"url": fmt.Sprintf("data:%s;base64,%s", u.Mime, base64.StdEncoding.EncodeToString(u.Data))},
-			})
-		case u.IsText:
-			parts = append(parts, map[string]any{
-				"type": "text",
-				"text": fmt.Sprintf("\n\nAttachment: %s\n```\n%s\n```", u.Name, string(u.Data)),
-			})
-		default:
-			return fmt.Errorf("attachment %d is not an image or text file", i+1)
-		}
-	}
-
-	if len(parts) == 0 {
-		return nil
-	}
-
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		if req.Messages[i].Role != "user" {
-			continue
-		}
-		parts = append([]interface{}{map[string]any{"type": "text", "text": req.Messages[i].Content}}, parts...)
-		req.Messages[i].Content = parts
-		break
-	}
-
-	return nil
 }

@@ -178,10 +178,10 @@ func (st *store) delete(clientID, convID string) error {
 	defer st.mu.Unlock()
 
 	err := os.Remove(filepath.Join(st.convDir(clientID), convID+".json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil // idempotent deletes keep the client simple
+	if err != nil && !errors.Is(err, os.ErrNotExist) { // idempotent deletes keep the client simple
+		return err
 	}
-	return err
+	return os.RemoveAll(st.filesDir(clientID, convID))
 }
 
 // newConvID returns a random UUID-shaped id for a freshly created conversation.
@@ -214,7 +214,11 @@ func (st *store) create(clientID string) (*conversation, error) {
 // Titles are derived from the first user message. With mustExist, a conversation
 // deleted since the turn started is not brought back (errNoConversation).
 func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, reply message, mustExist bool) error {
-	return st.update(clientID, convID, mustExist, func(conv *conversation) {
+	if err := st.saveFiles(clientID, convID, userMsgs); err != nil {
+		st.removeFiles(clientID, convID, userMsgs)
+		return err
+	}
+	err := st.update(clientID, convID, mustExist, func(conv *conversation) {
 		if conv.ID == "" {
 			conv.ID = convID
 		}
@@ -223,7 +227,7 @@ func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, 
 		}
 
 		for _, m := range userMsgs {
-			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content), LostImages: hasImage(m.Content)})
+			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content), Files: m.Files})
 		}
 		if reply = assistantMessage(reply); reply.Content != "" {
 			conv.Messages = append(conv.Messages, reply)
@@ -232,13 +236,25 @@ func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, 
 		if conv.Title == "" {
 			for _, m := range conv.Messages {
 				if m.Role == "user" {
-					conv.Title = deriveTitle(contentToString(m.Content))
+					conv.Title = deriveTitle(m.titleText())
 					break
 				}
 			}
 		}
 		conv.UpdatedAt = time.Now()
 	})
+	if err != nil {
+		st.removeFiles(clientID, convID, userMsgs)
+	}
+	return err
+}
+
+// titleText is what to name a chat after: the text, or else the first file.
+func (m message) titleText() string {
+	if text := contentToString(m.Content); text != "" || len(m.Files) == 0 {
+		return text
+	}
+	return m.Files[0].Name
 }
 
 // assistantMessage tidies a finished reply for storage.
@@ -276,28 +292,19 @@ func (st *store) replaceReply(clientID, convID, model string, turn int, old []me
 	if err == nil && changed {
 		return errReplyChanged
 	}
+	if err == nil {
+		st.removeFiles(clientID, convID, old)
+	}
 	return err
 }
 
 func sameMessage(a, b message) bool {
-	return a.Role == b.Role && contentToString(a.Content) == contentToString(b.Content) && a.Reasoning == b.Reasoning
-}
-
-// hasImage reports whether a message body, as built by attachUploads, has images.
-func hasImage(content any) bool {
-	parts, _ := content.([]any)
-	for _, p := range parts {
-		if pm, ok := p.(map[string]any); ok && pm["type"] == "image_url" {
-			return true
-		}
-	}
-	return false
+	return a.Role == b.Role && contentToString(a.Content) == contentToString(b.Content) && a.Reasoning == b.Reasoning &&
+		slices.EqualFunc(a.Files, b.Files, func(x, y storedFile) bool { return x.ID == y.ID })
 }
 
 // contentToString flattens a message body to plain text (string as-is; multimodal
-// parts joined by their text). Image parts carry no text and are dropped from
-// persisted history; text-file attachments remain as their fenced "Attachment:"
-// block. Attachment bytes themselves stay ephemeral (in-memory upload store).
+// parts joined by their text). Image parts carry no text.
 func contentToString(content any) string {
 	switch v := content.(type) {
 	case string:

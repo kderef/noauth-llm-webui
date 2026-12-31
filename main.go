@@ -46,6 +46,7 @@ func newMux() http.Handler {
 	mux.HandleFunc("GET /api/conversations", st.handleList)
 	mux.HandleFunc("POST /api/conversations", st.handleCreate)
 	mux.HandleFunc("GET /api/conversations/{id}", st.handleGet)
+	mux.HandleFunc("GET /api/conversations/{id}/files/{file}", st.handleFile)
 	mux.HandleFunc("DELETE /api/conversations/{id}", st.handleDelete)
 
 	static, err := fs.Sub(staticFS, "static")

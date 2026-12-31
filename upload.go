@@ -79,7 +79,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		IsText: isTextMime(req.Mime) || looksLikeText(raw),
 		added:  time.Now(),
 	}
-	if !entry.IsText && !strings.HasPrefix(entry.Mime, "image/") {
+	if !entry.IsText && !isImageMime(entry.Mime) {
 		http.Error(w, `{"error":"only images and text files are supported"}`, http.StatusUnsupportedMediaType)
 		return
 	}

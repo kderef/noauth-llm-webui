@@ -165,16 +165,3 @@ func TestReplaceReplyDetectsChanges(t *testing.T) {
 		t.Errorf("deleted chat: err = %v", err)
 	}
 }
-
-func TestImagesAreMarkedLost(t *testing.T) {
-	for mime, want := range map[string]bool{"image/png": true, "text/plain": false} {
-		_, id := upload(t, "f", mime, []byte("data"))
-		st := &store{dataDir: t.TempDir()}
-		srv := streamUpstream(t, goodSSE, false)
-		chatOnce(t, st, srv.URL, chatBody(fmt.Sprintf(`,"attachment_ids":[%q]`, id)))
-		waitForTitle(t, st, testConvID)
-		if got := storedMessages(t, st)[0].LostImages; got != want {
-			t.Errorf("%s: lost_images = %v, want %v", mime, got, want)
-		}
-	}
-}

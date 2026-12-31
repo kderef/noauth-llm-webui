@@ -16,11 +16,13 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Streams are per conversation** (`streams` in `app.js`): the user may switch chats mid-reply, so stream code must use its own captured id, never the global `convId`, without checking they match.
 - **Empty-chat greeting is CSS-driven:** it shows when `#log` has no child nodes at all (`:empty`), so never leave whitespace or placeholders in `#log`. `body.booting` hides it until the last chat is restored.
 - **Rendering replaces everything inside a reply:** add notices and the row with the copy and regenerate icons (`appendActions`) only after the final `renderAssistant()`.
-- **Regenerate** works on any turn, from the user message or its reply, and replaces everything after that user message (the UI asks first when later turns would go). It sends `regenerate_turn` (that message's number), `seen_turns` (how many user messages the page shows) and no messages. The server answers 409 if the chat has a different number of turns, and `replaceReply()` re-checks under the lock; the old messages stay until the new reply has text. Images are not stored, so turns sent with them are marked `lost_images` and refused; text attachments are part of the stored message and work.
+- **Regenerate** works on any turn, from the user message or its reply, and replaces everything after that user message (the UI asks first when later turns would go). It sends `regenerate_turn` (that message's number), `seen_turns` (how many user messages the page shows) and no messages. The server answers 409 if the chat has a different number of turns, and `replaceReply()` re-checks under the lock; the old messages stay until the new reply has text. Turns from before files were stored may be marked `lost_images` and are refused.
 - **The sidebar DOM is a filtered view:** search hides rows, so ask `findConv(id)` whether a chat exists, never the DOM.
 - **Model warm/cold state goes stale:** `refreshModelStates()` re-reads it after each turn without touching the selection; `loadModels()` also picks a model, so don't use it for a refresh.
 - **ResponseWriter wrappers must forward `Flush()`** or SSE streaming breaks silently (this bit `logRequests` in `newMux()`). Test helpers take `http.Handler`.
-- **Attachments are ephemeral:** `/api/upload` keeps an in-memory map; read on chat send via `getUpload()` and released by `dropUploads()` only once the turn is kept, so a failed send can be retried. Unsent uploads expire after an hour and share a total size cap. No disk persistence yet.
+- **Unsent attachments are ephemeral:** `/api/upload` keeps an in-memory map; read on chat send via `getUpload()` and released by `dropUploads()` only once the turn is kept, so a failed send can be retried. Unsent uploads expire after an hour and share a total size cap.
+- **Sent files are stored** (`files.go`) in `<conversation id>.files/` next to the chat's JSON, which lists only id, name, type and size; `content` is just the typed text. They are deleted with the chat, or when regenerating an earlier turn drops their message. `userContent()` builds what upstream gets, for new and stored messages alike. Only the newest `maxHistoryImages` (4) images are resent, but always all of the newest message; the model gets a note in place of the others. Text files are always resent in full. Chats from before this have file text inside `content`.
+- **Showing stored files:** `GET /api/conversations/{id}/files/{file}` needs `X-Client-ID`, which an `<img>` can't send, so `app.js` fetches it and makes a data URI. Never served as HTML or SVG, since uploads name their own type.
 - **All attachments go through `attachFiles()`** (picked, pasted, dropped). A chip is in `uploadingChips` until its upload is done, and Send is off meanwhile. Pasted office text also carries a picture of itself; the paste handler keeps the text.
 - **Images are shrunk in the browser** (`shrinkImage()`): at most 1920x1080 pixels in total, whatever the shape, so tall screenshots stay readable. JPEG and PNG within the limits go through untouched; everything else becomes JPEG on white. The CSP blocks `blob:` images, so decode with `createImageBitmap()`, not an `<img>`.
 - Mux serves the embedded `static/` dir at `/`, so assets are `/app.js` and `/vendor/*` — there is no `/static/` prefix. Verify served paths against the mux before assuming JS is broken.
@@ -77,11 +79,12 @@ Facts, tested on `qwen4-radiance`:
 | `tools.go` | `web_search` via SearXNG, tool definitions, system prompt, running calls and formatting them for upstream |
 | `fetch.go`, `htmltext.go` | `fetch_url`: address checks, download, limits; HTML to text |
 | `calc.go` | `calculate`: expression parser and number formatting |
+| `files.go` | files sent with messages: storing, serving, and building the message content for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 
@@ -116,8 +119,8 @@ Headless Firefox works for screenshots and clicks with no extra packages: `firef
 The user asked for "pdf functionality". Family use on the home network: school letters, bills, manuals. Proposed plan, not yet confirmed by the user:
 
 - **Read PDFs in the browser with PDF.js**, vendored like the other libraries. Go stays stdlib only and the Docker image stays `scratch`. Load it with a dynamic `import()` on the first PDF only.
-- **Pages with text:** extract it and send it through the existing `/api/upload` as a text attachment. It then becomes part of the stored message, so follow-ups and Regenerate work.
-- **Scanned pages** (almost no text): render to JPEG and upload as images; the model can read them. Images are not stored, so follow-up questions lose them and Regenerate is refused, as with any image today.
+- **Pages with text:** extract it and send it through the existing `/api/upload` as a text attachment. It is then stored and resent like any text file, so follow-ups and Regenerate work.
+- **Scanned pages** (almost no text): render to JPEG and upload as images; the model can read them. They are stored like any image, but `maxHistoryImages` (4) would drop pages of a longer scan from follow-ups: decide on that.
 - **Limits to choose:** text length (all of it is resent every turn; models have 65k or 32k context) and number of scanned pages. Tell both the user and the model when something was cut.
 - **Password-protected or broken files:** show a clear message.
 
@@ -129,7 +132,7 @@ Findings:
 - One page image costs about 1,780 prompt tokens at 1130x1600 and 1,056 at 850x1200; `qwen4-radiance` read 36 px text correctly at both.
 - In `app.js`, the 2 MB check applies to what is uploaded, after `shrinkImage()`. A PDF itself must likewise not be held to it. The server rejects PDFs (images and text only).
 - `pendingAttachments` maps one upload id to one chip (`chip.dataset.id`). A scan needs one chip for several uploads, also in `restoreFailedDraft()`.
-- From reading the code: a stored text attachment is part of the user message, so after a reload the whole file text shows in the user's bubble. For PDFs that would be a wall of text; show it as a collapsed block with the file name.
+- Stored text files already show as a name that opens in the viewer (`createFileRow`).
 - For making test PDFs: `libreoffice`, `magick`, `pdftotext`, `pdftoppm` and Python PIL are installed; `qpdf` is not.
 
 ## Later ideas (discussed, not agreed)

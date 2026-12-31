@@ -30,6 +30,9 @@ go run .
 
 Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` works too. Use either this or the container, not both: they share the port and the data folder.
 
+### Files
+Attach photos and text files with the + button, by pasting, or by dropping them on the page. They are kept with the chat, so you can ask about them later, and are deleted with it. In long chats only the 4 newest images go to the model again; for an older one, send it again.
+
 ### Web search
 The model can search the web and read pages before it answers, also when you paste a link. It can only open public pages, nothing on your home network. The Search button below the message box turns this off; it is on again after every page load. Results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. Without it, chats still work, but the model can't look things up.
 
