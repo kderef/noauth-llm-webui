@@ -11,6 +11,8 @@ const searchBtn = document.getElementById("searchBtn");
 const modelHeat = document.getElementById("modelHeat");
 const modelHint = document.getElementById("modelHint");
 const contextRing = document.getElementById("context");
+const contextBtn = document.getElementById("contextBtn");
+const contextInfo = document.getElementById("contextInfo");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const sendBtn = document.getElementById("send");
@@ -277,15 +279,46 @@ function showContext() {
   const used = contextTokens.get(convId);
   const limit = Number(modelSel.selectedOptions[0]?.dataset.context);
   contextRing.hidden = !used || !limit;
-  if (contextRing.hidden) return;
+  if (contextRing.hidden) return setContextOpen(false);
   const share = used / limit;
   const percent = Math.round(share * 100);
   contextRing.querySelector(".used").setAttribute("stroke-dasharray", `${Math.min(100, share * 100)} 100`);
   contextRing.classList.toggle("nearly-full", share >= 0.8);
   const label = `${percent < 1 ? "<1" : percent}% of the model's context used`;
-  contextRing.setAttribute("aria-label", label);
-  contextRing.title = `${label}\n${used.toLocaleString()} of ${limit.toLocaleString()} tokens`;
+  contextBtn.setAttribute("aria-label", label);
+  contextBtn.title = label;
+  const lines = [
+    label,
+    `${used.toLocaleString()} of ${limit.toLocaleString()} tokens`,
+    `Model: ${modelSel.value}`,
+    share >= 0.8 ? "Nearly full. Start a new chat soon." : "",
+  ];
+  lines.forEach((line, i) => (contextInfo.children[i].textContent = line));
 }
+
+function setContextOpen(open) {
+  contextInfo.hidden = !open;
+  contextBtn.setAttribute("aria-expanded", String(open));
+}
+
+contextBtn.addEventListener("click", () => setContextOpen(contextInfo.hidden));
+document.addEventListener("click", (e) => {
+  if (!contextRing.contains(e.target)) setContextOpen(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || contextInfo.hidden) return;
+  setContextOpen(false);
+  contextBtn.focus();
+});
+
+// The composer has no room to spare on a phone. Same width as in the CSS.
+const narrowScreen = window.matchMedia("(max-width: 768px)");
+function placeContext() {
+  if (narrowScreen.matches) document.querySelector("header").append(contextRing);
+  else sendBtn.before(contextRing);
+}
+narrowScreen.addEventListener("change", placeContext);
+placeContext();
 
 // The newest reply that has a count; a stopped one may not.
 function storedContextTokens(messages) {
