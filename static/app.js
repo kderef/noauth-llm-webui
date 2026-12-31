@@ -6,10 +6,8 @@ const effortBtn = document.getElementById("effortBtn");
 const effortWrap = effortBtn.closest(".effort-wrap");
 const effortLabel = document.getElementById("effortLabel");
 const effortMenu = document.getElementById("effortMenu");
-const topEffortBtn = document.getElementById("topEffortBtn");
-const topEffortWrap = topEffortBtn.closest(".effort-wrap");
-const topEffortLabel = document.getElementById("topEffortLabel");
-const topEffortMenu = document.getElementById("topEffortMenu");
+const modelHeat = document.getElementById("modelHeat");
+const modelHint = document.getElementById("modelHint");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const sendBtn = document.getElementById("send");
@@ -84,7 +82,6 @@ function setServerOffline(offline) {
   document.body.classList.toggle("server-offline", offline);
   form.hidden = offline;
   offlineNotice.hidden = !offline;
-  for (const c of effortControls) c.btn.disabled = offline;
 }
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -147,13 +144,38 @@ function decorateCodeBlocks(container) {
       });
     });
     header.append(langEl, copyBtn);
-    // Prepend the header inside a relative wrapper so absolute-positioned
-    // code (highlight.js) doesn't overlap the language label.
     const wrap = document.createElement("div");
-    wrap.style.position = "relative";
+    wrap.className = "code-block";
     pre.parentNode.insertBefore(wrap, pre);
     wrap.append(header, pre);
   }
+}
+
+// Marks each model as loaded or cold from a /api/models response.
+function applyModelStates(models) {
+  for (const opt of modelSel.options) {
+    const state = models.find((m) => m.id === opt.value)?.state;
+    opt.dataset.state = !state ? "" : state === "cold" ? "cold" : "warm";
+    opt.textContent = opt.value + (state === "cold" ? " (cold)" : "");
+  }
+  showModelState();
+}
+
+function showModelState() {
+  const opt = modelSel.selectedOptions[0];
+  const state = opt?.dataset.state || "";
+  modelHeat.dataset.state = state;
+  if (state === "warm") modelHint.textContent = `${opt.value} is loaded and ready.`;
+  else if (state === "cold") modelHint.textContent = `${opt.value} is cold, so its first reply takes longer.`;
+  else modelHint.textContent = "";
+}
+
+// Using a model loads it (and may evict another), so states go stale. Leaves the
+// selection alone; a failure here is harmless, the next send reports real trouble.
+async function refreshModelStates() {
+  const res = await fetch("/api/models", { cache: "no-store" }).catch(() => null);
+  const data = res?.ok ? await res.json().catch(() => null) : null;
+  if (data) applyModelStates(data.data || []);
 }
 
 async function loadModels() {
@@ -166,7 +188,6 @@ async function loadModels() {
     for (const m of data.data || []) {
       const opt = document.createElement("option");
       opt.value = m.id;
-      opt.textContent = m.id + (m.state === "cold" ? " (cold)" : "");
       modelSel.appendChild(opt);
     }
     // Prefer the saved choice if it still exists; otherwise default to a
@@ -181,6 +202,7 @@ async function loadModels() {
         options[0];
     }
     if (pick) modelSel.value = pick.value;
+    applyModelStates(data.data || []);
     setServerOffline(false);
   } catch (e) {
     // Upstream unreachable: keep conversations readable, swap the composer for
@@ -500,6 +522,7 @@ async function sendMessage(e) {
     }
     streams.delete(id);
     updateComposer();
+    refreshModelStates();
     // A chat that isn't in the sidebar can't be reopened, so restore right away.
     if (convId === id || !lastConvIds.includes(id)) restoreFailedDraft(id);
     // The server persists before it ends the stream, so the list is safe to
@@ -540,67 +563,58 @@ input.addEventListener("input", () => {
   input.style.height = Math.min(input.scrollHeight, 160) + "px";
 });
 
-modelSel.addEventListener("change", () => localStorage.setItem("model", modelSel.value));
+modelSel.addEventListener("change", () => {
+  localStorage.setItem("model", modelSel.value);
+  showModelState();
+});
 
 // Effort control: custom button + popup menu (a <select> can't host the icon).
-// "" means thinking off; the control is dimmed then. Two instances share one
-// state: composer trigger (desktop/tablet) and top-bar trigger (phones only).
+// "" means thinking off; the control is dimmed then.
 let effort = "low";
-
-const effortControls = [
-  { wrap: effortWrap, btn: effortBtn, label: effortLabel, menu: effortMenu },
-  { wrap: topEffortWrap, btn: topEffortBtn, label: topEffortLabel, menu: topEffortMenu },
-];
 
 function setEffort(value) {
   effort = value;
-  for (const c of effortControls) {
-    for (const item of c.menu.querySelectorAll("button")) {
-      item.setAttribute("aria-checked", String(item.dataset.value === value));
-      if (item.dataset.value === value) c.label.textContent = item.textContent;
-    }
-    c.wrap.classList.toggle("effort-off", !value);
+  for (const item of effortMenu.querySelectorAll("button")) {
+    item.setAttribute("aria-checked", String(item.dataset.value === value));
+    if (item.dataset.value === value) effortLabel.textContent = item.textContent;
   }
+  effortBtn.classList.toggle("effort-off", !value);
 }
 
-function closeEffortMenu() {
-  for (const c of effortControls) {
-    c.menu.hidden = true;
-    c.btn.setAttribute("aria-expanded", "false");
-  }
+function setEffortMenuOpen(open) {
+  effortMenu.hidden = !open;
+  effortBtn.setAttribute("aria-expanded", String(open));
 }
 
-for (const c of effortControls) {
-  c.btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const open = c.menu.hidden;
-    closeEffortMenu(); // also guards against two open menus after a viewport change
-    if (open) {
-      c.menu.hidden = false;
-      c.btn.setAttribute("aria-expanded", "true");
-    }
+effortBtn.addEventListener("click", () => setEffortMenuOpen(effortMenu.hidden));
+for (const item of effortMenu.querySelectorAll("button")) {
+  item.addEventListener("click", () => {
+    setEffort(item.dataset.value);
+    setEffortMenuOpen(false);
+    effortBtn.focus(); // the clicked item is hidden now
   });
-  for (const item of c.menu.querySelectorAll("button")) {
-    item.addEventListener("click", () => {
-      setEffort(item.dataset.value);
-      closeEffortMenu();
-    });
-  }
 }
 
 // Close on outside click or Escape.
 document.addEventListener("click", (e) => {
-  if (!effortControls.some((c) => c.wrap.contains(e.target))) closeEffortMenu();
+  if (!effortWrap.contains(e.target)) setEffortMenuOpen(false);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeEffortMenu();
+  if (e.key !== "Escape" || effortMenu.hidden) return;
+  setEffortMenuOpen(false);
+  effortBtn.focus();
 });
 
 // --- conversations sidebar ---
 
+const TRASH_ICON =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>';
+
 function setActiveConv() {
   for (const el of convList.children) {
-    el.classList.toggle("active", el.dataset.id === convId);
+    const active = el.dataset.id === convId;
+    el.classList.toggle("active", active);
+    el.querySelector(".title").setAttribute("aria-current", String(active));
   }
 }
 
@@ -633,20 +647,19 @@ async function refreshConversations() {
       const item = document.createElement("div");
       item.className = "conv-item";
       item.dataset.id = c.id;
-      const title = document.createElement("span");
+      const title = document.createElement("button");
+      title.type = "button";
       title.className = "title";
       title.textContent = c.title || "New chat";
       const del = document.createElement("button");
       del.type = "button";
       del.className = "del";
-      del.textContent = "×";
+      del.innerHTML = TRASH_ICON;
       del.title = "Delete conversation";
-      del.addEventListener("click", (e) => {
-        e.stopPropagation();
-        deleteConversation(c.id);
-      });
+      del.setAttribute("aria-label", `Delete ${title.textContent}`);
+      del.addEventListener("click", () => deleteConversation(c.id));
+      title.addEventListener("click", () => loadConversation(c.id));
       item.append(title, del);
-      item.addEventListener("click", () => loadConversation(c.id));
       convList.appendChild(item);
     }
     setActiveConv();
@@ -811,14 +824,16 @@ async function restoreLastConversation(ids) {
 }
 
 loadModels();
-refreshConversations().then(async (listed) => {
-  // Without a list we can't tell whether the saved chat still exists; keep the
-  // pointer so the next reload can reopen it.
-  if (!listed) return;
-  try {
-    await restoreLastConversation(lastConvIds);
-    setActiveConv(); // highlight the restored (or freshly created) chat in the sidebar
-  } catch (e) {
-    appendMsg("error", `Could not restore conversation: ${e.message}`);
-  }
-});
+refreshConversations()
+  .then(async (listed) => {
+    // Without a list we can't tell whether the saved chat still exists; keep the
+    // pointer so the next reload can reopen it.
+    if (!listed) return;
+    try {
+      await restoreLastConversation(lastConvIds);
+      setActiveConv(); // highlight the restored (or freshly created) chat in the sidebar
+    } catch (e) {
+      appendMsg("error", `Could not restore conversation: ${e.message}`);
+    }
+  })
+  .finally(() => document.body.classList.remove("booting")); // the empty-chat greeting may show now

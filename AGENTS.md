@@ -14,6 +14,8 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Auto titles:** first persisted turn of a new conversation spawns `generateTitle()` in a goroutine (`context.Background()`, 60 s timeout — request ctx is already dead; never delays SSE `done`). Server emits `event: meta {"title_pending":true}` before `done`; frontend polls `/api/conversations/<id>` and refreshes the sidebar when the title lands.
 - **Change stored conversations only through `store.update()`** (one lock across read, change and write). Separate `load` + `save` loses turns and revives deleted chats.
 - **Streams are per conversation** (`streams` in `app.js`): the user may switch chats mid-reply, so stream code must use its own captured id, never the global `convId`, without checking they match.
+- **Empty-chat greeting is CSS-driven:** it shows when `#log` has no child nodes at all (`:empty`), so never leave whitespace or placeholders in `#log`. `body.booting` hides it until the last chat is restored.
+- **Model warm/cold state goes stale:** `refreshModelStates()` re-reads it after each turn without touching the selection; `loadModels()` also picks a model, so don't use it for a refresh.
 - **ResponseWriter wrappers must forward `Flush()`** or SSE streaming breaks silently (this bit `logRequests` in `newMux()`). Test helpers take `http.Handler`.
 - **Attachments are ephemeral:** `/api/upload` keeps an in-memory map; read on chat send via `getUpload()` and released by `dropUploads()` only once the turn is kept, so a failed send can be retried. Unsent uploads expire after an hour and share a total size cap. No disk persistence yet.
 - Mux serves the embedded `static/` dir at `/`, so assets are `/app.js` and `/vendor/*` — there is no `/static/` prefix. Verify served paths against the mux before assuming JS is broken.
@@ -36,6 +38,10 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Reasoning:** arrives as per-chunk `delta.reasoning_content` (mapped); `delta.reasoning` is a duplicate and ignored. No inline `<think>` tags; no `chat_template_kwargs`.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side, omitted when empty/invalid to avoid 400s.
 - **Vision:** multimodal `content[]` with `image_url` data URIs works end-to-end (verified with a red PNG). Undecodable image bytes → upstream 400 "the media could not be used: decoding failed"; server passes bytes through unvalidated.
+
+## UI checks
+
+Headless Firefox works for screenshots and clicks with no extra packages: `firefox --headless --no-remote --profile <tmp> --remote-debugging-port N`, then speak WebDriver BiDi from Node 22's built-in `WebSocket` (`ws://127.0.0.1:N/session`). Use a fake upstream, a spare port and a temp `DATA_DIR`.
 
 ## Sandbox quirks (already hit — don't rediscover)
 
