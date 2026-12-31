@@ -401,23 +401,56 @@ function appendAttachmentChip(attachmentId, name) {
 
 attachBtn.addEventListener("click", () => fileInput.click());
 
+const maxUploadBytes = 2 * 1024 * 1024; // the server's limit
+// About 2,000 prompt tokens. Counted in pixels rather than by the longest side, so
+// that a tall screenshot stays wide enough to read.
+const maxImagePixels = 1920 * 1080;
+
+// Returns the image as it should be uploaded: large ones scaled down, and formats
+// other than JPEG and PNG converted, as the AI server may not read them.
+async function shrinkImage(file) {
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file); // applies the camera's rotation
+  } catch {
+    throw new Error("this browser can't open this kind of image; try a JPEG or PNG");
+  }
+  try {
+    const scale = Math.min(1, Math.sqrt(maxImagePixels / (bitmap.width * bitmap.height)));
+    if (scale === 1 && file.size <= maxUploadBytes && /^image\/(jpeg|png)$/.test(file.type)) return file;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; // JPEG has no transparency; it would turn black
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+    if (!blob) throw new Error("the image could not be made smaller");
+    return blob;
+  } finally {
+    bitmap.close();
+  }
+}
+
 fileInput.addEventListener("change", async () => {
   for (const file of fileInput.files) {
-    if (file.size > 2 * 1024 * 1024) {
-      appendMsg("error", `File too large: ${file.name} (>2 MB)`);
-      continue;
-    }
     try {
+      // SVG is text, and goes to the model as such.
+      const isPhoto = file.type.startsWith("image/") && file.type !== "image/svg+xml";
+      const upload = isPhoto ? await shrinkImage(file) : file;
+      if (upload.size > maxUploadBytes) throw new Error("larger than 2 MB");
       const data = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result.split(",")[1]); // strip data:...;base64, prefix
         reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
+        reader.readAsDataURL(upload);
       });
       const res = await fetch("/api/upload", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
-        body: JSON.stringify({ name: file.name, mime: file.type, data }),
+        body: JSON.stringify({ name: file.name, mime: upload.type, data }),
       });
       if (!res.ok) {
         throw new Error(await apiError(res));

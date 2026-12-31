@@ -21,6 +21,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Model warm/cold state goes stale:** `refreshModelStates()` re-reads it after each turn without touching the selection; `loadModels()` also picks a model, so don't use it for a refresh.
 - **ResponseWriter wrappers must forward `Flush()`** or SSE streaming breaks silently (this bit `logRequests` in `newMux()`). Test helpers take `http.Handler`.
 - **Attachments are ephemeral:** `/api/upload` keeps an in-memory map; read on chat send via `getUpload()` and released by `dropUploads()` only once the turn is kept, so a failed send can be retried. Unsent uploads expire after an hour and share a total size cap. No disk persistence yet.
+- **Images are shrunk in the browser** (`shrinkImage()`): at most 1920x1080 pixels in total, whatever the shape, so tall screenshots stay readable. JPEG and PNG within the limits go through untouched; everything else becomes JPEG on white. The CSP blocks `blob:` images, so decode with `createImageBitmap()`, not an `<img>`.
 - Mux serves the embedded `static/` dir at `/`, so assets are `/app.js` and `/vendor/*` — there is no `/static/` prefix. Verify served paths against the mux before assuming JS is broken.
 
 ## M5: web search
@@ -125,7 +126,7 @@ Findings:
 - Sizes: `legacy/build/pdf.min.mjs` 528K, `pdf.worker.min.mjs` 1.3M, `cmaps/` 1.7M (169 files), `standard_fonts/` 816K, `wasm/` 1.4M. The `legacy` build is meant for older browsers. Keep the licence files.
 - `wasm/` holds the scan image decoders (JPEG 2000, JBIG2) and has `*_nowasm_fallback.js` versions. Our CSP has no `wasm-unsafe-eval`, so try the fallbacks before loosening it. Untested.
 - One page image costs about 1,780 prompt tokens at 1130x1600 and 1,056 at 850x1200; `qwen4-radiance` read 36 px text correctly at both.
-- In `app.js`, the file picker refuses anything over 2 MB before upload. That check must not apply to the PDF itself, only to what is uploaded. The server rejects PDFs (images and text only).
+- In `app.js`, the 2 MB check applies to what is uploaded, after `shrinkImage()`. A PDF itself must likewise not be held to it. The server rejects PDFs (images and text only).
 - `pendingAttachments` maps one upload id to one chip. A scan needs one chip for several uploads, also in `restoreFailedDraft()`.
 - From reading the code: a stored text attachment is part of the user message, so after a reload the whole file text shows in the user's bubble. For PDFs that would be a wall of text; show it as a collapsed block with the file name.
 - For making test PDFs: `libreoffice`, `magick`, `pdftotext`, `pdftoppm` and Python PIL are installed; `qpdf` is not.
