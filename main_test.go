@@ -81,7 +81,7 @@ func TestChatStreamsNormalizedEvents(t *testing.T) {
 	body := `{"model":"m1","messages":[{"role":"user","content":"hello"}],"reasoning_effort":"low"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
 	w := httptest.NewRecorder()
-	handleChat(w, req, srv.URL+"/v1", "test-key")
+	handleChat(w, req, newStore(), srv.URL+"/v1", "test-key")
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %q)", w.Code, w.Body.String())
@@ -115,7 +115,7 @@ func TestChatRejectsBadInput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(tc.body))
 			w := httptest.NewRecorder()
-			handleChat(w, req, "http://127.0.0.1:1/v1", "k")
+			handleChat(w, req, newStore(), "http://127.0.0.1:1/v1", "k")
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", w.Code)
 			}
@@ -190,7 +190,7 @@ func TestUploadAcceptsBase64(t *testing.T) {
 
 	chatReq := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(chatBody))
 	chatW := httptest.NewRecorder()
-	handleChat(chatW, chatReq, fakeUpstream.URL+"/v1", "test")
+	handleChat(chatW, chatReq, newStore(), fakeUpstream.URL+"/v1", "test")
 
 	if chatW.Code != http.StatusOK {
 		t.Fatalf("chat after upload failed: status = %d (body %q)", chatW.Code, chatW.Body.String())

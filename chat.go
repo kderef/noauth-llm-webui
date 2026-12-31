@@ -64,6 +64,7 @@ func handleModels(w http.ResponseWriter, r *http.Request) {
 type chatRequest struct {
 	Model           string    `json:"model"`
 	Messages        []message `json:"messages"`
+	ConversationID  string    `json:"conversation_id,omitempty"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
 	AttachmentIDs   []string  `json:"attachment_ids,omitempty"`
 }
@@ -83,7 +84,7 @@ type upstreamChunk struct {
 	} `json:"choices"`
 }
 
-func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) {
+func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiKey string) {
 	if apiKey == "" {
 		apiKey = defaultAPIKey
 	}
@@ -104,9 +105,33 @@ func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) 
 		return
 	}
 
+	// Persistence only when both a valid client id and a path-safe conversation id
+	// are present; otherwise the turn is ephemeral (nothing touches the data dir).
+	cid := clientID(r)
+	convID := strings.TrimSpace(req.ConversationID)
+	if convID != "" && !validID(convID) {
+		http.Error(w, `{"error":"invalid conversation_id"}`, http.StatusBadRequest)
+		return
+	}
+	persist := cid != "" && convID != ""
+
+	// The client sends only the newest user message(s); stored history is injected
+	// server-side so upstream always sees the full thread.
+	var history []message
+	if persist {
+		if conv, ok := st.load(cid, convID); ok {
+			for _, m := range conv.Messages {
+				history = append(history, message{Role: m.Role, Content: m.Content})
+			}
+		}
+	}
+	upstreamMsgs := make([]message, 0, len(history)+len(req.Messages))
+	upstreamMsgs = append(upstreamMsgs, history...)
+	upstreamMsgs = append(upstreamMsgs, req.Messages...)
+
 	payload := map[string]interface{}{
 		"model":    req.Model,
-		"messages": req.Messages,
+		"messages": upstreamMsgs,
 		"stream":   true,
 	}
 	if req.ReasoningEffort != "" && validEfforts[req.ReasoningEffort] {
@@ -154,6 +179,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) 
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	flusher := w.(http.Flusher)
+	var reply strings.Builder // accumulated assistant text for persistence
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -178,6 +204,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) 
 		}
 
 		delta := chunk.Choices[0].Delta
+		if delta.Content != "" {
+			reply.WriteString(delta.Content)
+		}
 		hasContent := delta.Content != "" || delta.ReasoningContent != ""
 
 		if hasContent {
@@ -198,6 +227,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, baseURL, apiKey string) 
 
 	if err := scanner.Err(); err != nil {
 		log.Printf("/api/chat: scanner error: %v", err)
+	}
+
+	if persist {
+		// Persist only the new user messages + this reply; history is already on disk.
+		// Runs even after an aborted stream so partial turns are not lost.
+		if _, err := st.appendTurn(cid, convID, req.Model, req.Messages, reply.String()); err != nil {
+			log.Printf("/api/chat: persist turn: %v", err)
+		}
 	}
 }
 

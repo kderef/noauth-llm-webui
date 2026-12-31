@@ -1,0 +1,280 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// conversation is the on-disk record for one thread: data/<client-id>/conversations/<id>.json.
+type conversation struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Model     string    `json:"model,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Messages  []message `json:"messages"`
+}
+
+type conversationMeta struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// store persists conversations per client. Identity is the X-Client-ID header
+// (a UUID generated once by the browser); there is no real isolation — anyone on
+// the LAN holding a client id can read that client's data (accepted per spec).
+type store struct {
+	mu      sync.Mutex // guards disk reads/writes only; never held across upstream streaming
+	dataDir string
+}
+
+func newStore() *store {
+	return &store{dataDir: envOr("DATA_DIR", "./data")}
+}
+
+// validID accepts path-safe ids (hex or UUID shape) so they can be used in file names.
+func validID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// clientID returns the validated X-Client-ID, or "" when absent/invalid.
+func clientID(r *http.Request) string {
+	id := strings.TrimSpace(r.Header.Get("X-Client-ID"))
+	if validID(id) {
+		return id
+	}
+	return ""
+}
+
+func (st *store) convDir(clientID string) string {
+	return filepath.Join(st.dataDir, clientID, "conversations")
+}
+
+// load returns the conversation, or (nil, false) when it does not exist.
+func (st *store) load(clientID, convID string) (*conversation, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	raw, err := os.ReadFile(filepath.Join(st.convDir(clientID), convID+".json"))
+	if err != nil {
+		return nil, false
+	}
+	var conv conversation
+	if err := json.Unmarshal(raw, &conv); err != nil {
+		return nil, false
+	}
+	return &conv, true
+}
+
+// save writes the conversation atomically (temp file + rename in the same dir).
+func (st *store) save(clientID string, conv *conversation) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	dir := st.convDir(clientID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+
+	raw, err := json.MarshalIndent(conv, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, conv.ID+".json.tmp")
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, conv.ID+".json"))
+}
+
+// list returns metadata for all of a client's conversations, newest first.
+func (st *store) list(clientID string) ([]conversationMeta, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	entries, err := os.ReadDir(st.convDir(clientID))
+	if errors.Is(err, os.ErrNotExist) {
+		return []conversationMeta{}, nil // serialize as [], not null
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	metas := make([]conversationMeta, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(st.convDir(clientID), e.Name()))
+		if err != nil {
+			continue // skip unreadable/partial files rather than failing the whole list
+		}
+		var conv conversation
+		if err := json.Unmarshal(raw, &conv); err != nil {
+			continue
+		}
+		metas = append(metas, conversationMeta{ID: conv.ID, Title: conv.Title, UpdatedAt: conv.UpdatedAt})
+	}
+	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt.After(metas[j].UpdatedAt) })
+	return metas, nil
+}
+
+func (st *store) delete(clientID, convID string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	err := os.Remove(filepath.Join(st.convDir(clientID), convID+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // idempotent deletes keep the client simple
+	}
+	return err
+}
+
+// appendTurn loads (or creates) the conversation, appends the user messages and
+// the assistant reply, and re-saves. Titles are derived from the first user
+// message. Returns the saved conversation id.
+func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, assistantText string) (string, error) {
+	now := time.Now()
+
+	conv, ok := st.load(clientID, convID)
+	if !ok {
+		conv = &conversation{ID: convID, CreatedAt: now}
+	}
+	if conv.ID == "" {
+		conv.ID = convID
+	}
+	if model != "" {
+		conv.Model = model
+	}
+
+	for _, m := range userMsgs {
+		conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content)})
+	}
+	if text := strings.TrimSpace(assistantText); text != "" {
+		conv.Messages = append(conv.Messages, message{Role: "assistant", Content: text})
+	}
+
+	if conv.Title == "" {
+		for _, m := range conv.Messages {
+			if m.Role == "user" {
+				conv.Title = deriveTitle(contentToString(m.Content))
+				break
+			}
+		}
+	}
+	conv.UpdatedAt = now
+
+	if err := st.save(clientID, conv); err != nil {
+		return "", fmt.Errorf("save conversation: %w", err)
+	}
+	return conv.ID, nil
+}
+
+// contentToString flattens a message body to plain text (string as-is; multimodal
+// parts joined by their text). Image parts carry no text and are dropped from
+// persisted history; text-file attachments remain as their fenced "Attachment:"
+// block. Attachment bytes themselves stay ephemeral (in-memory upload store).
+func contentToString(content any) string {
+	switch v := content.(type) {
+	case string:
+		return v
+	case []any:
+		var sb strings.Builder
+		for _, p := range v {
+			if pm, ok := p.(map[string]any); ok {
+				if t, ok := pm["text"].(string); ok {
+					if sb.Len() > 0 {
+						sb.WriteString("\n")
+					}
+					sb.WriteString(t)
+				}
+			}
+		}
+		return sb.String()
+	default:
+		return ""
+	}
+}
+
+func deriveTitle(content string) string {
+	s := strings.TrimSpace(strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(content))
+	if s == "" {
+		return "New chat"
+	}
+	r := []rune(s)
+	if len(r) > 60 {
+		return string(r[:57]) + "..."
+	}
+	return s
+}
+
+func (st *store) handleList(w http.ResponseWriter, r *http.Request) {
+	cid := clientID(r)
+	if cid == "" {
+		http.Error(w, `{"error":"valid X-Client-ID header required"}`, http.StatusBadRequest)
+		return
+	}
+	metas, err := st.list(cid)
+	if err != nil {
+		log.Printf("/api/conversations: list error: %v", err)
+		http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"conversations": metas})
+}
+
+func (st *store) handleGet(w http.ResponseWriter, r *http.Request) {
+	cid := clientID(r)
+	convID := r.PathValue("id")
+	if cid == "" || !validID(convID) {
+		http.Error(w, `{"error":"valid X-Client-ID and id required"}`, http.StatusBadRequest)
+		return
+	}
+	conv, ok := st.load(cid, convID)
+	if !ok {
+		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		return
+	}
+	writeJSON(w, conv)
+}
+
+func (st *store) handleDelete(w http.ResponseWriter, r *http.Request) {
+	cid := clientID(r)
+	convID := r.PathValue("id")
+	if cid == "" || !validID(convID) {
+		http.Error(w, `{"error":"valid X-Client-ID and id required"}`, http.StatusBadRequest)
+		return
+	}
+	if err := st.delete(cid, convID); err != nil {
+		log.Printf("/api/conversations: delete error: %v", err)
+		http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
