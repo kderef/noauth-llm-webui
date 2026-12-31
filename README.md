@@ -4,19 +4,36 @@
 No login or authentication; LAN-only web server on `0.0.0.0:6969`. Conversations are stored per client, identified client-side. Proxies the Radiance OpenAI-compatible endpoint at http://localhost:8000/v1. The API key stays server-side and comes from the `API_KEY` environment variable (or a git-excluded `.env` file), which is required. Copy the template and fill in your key:
 
 ```sh
-cp .env.example .env   # then edit .env with API_KEY=...
+cp .env.example .env    # then edit .env with API_KEY=...
+mkdir -p data           # chats are stored here
+docker compose up -d --build
+```
+
+Then open `http://<this computer>:6969`. It starts again by itself after a reboot, together with the search service.
+
+```sh
+docker compose logs -f app                             # see what it is doing
+docker compose down                                    # stop; chats are kept
+docker compose pull && docker compose up -d --build    # update
+```
+
+In Docker the AI server is expected on the same computer, port 8000; set `API_BASE_URL` in `.env` if it runs elsewhere. If your user id is not 1000 (`id -u`), also set `APP_UID` and `APP_GID`.
+
+There is no login, so don't forward the port on your router.
+
+### Without Docker
+
+```sh
+docker compose up -d searxng   # web search only
 go run .
 ```
 
-Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` still works.
+Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` works too. Use either this or the container, not both: they share the port and the data folder.
 
 ### Web search
 The model can search the web before it answers. The Search button below the message box turns this off; it is on again after every page load. Results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. Without it, chats still work, but the model can't look things up.
 
-```sh
-docker compose up -d                          # start, on 127.0.0.1:8888
-docker compose pull && docker compose up -d   # update, if results dry up
-```
+If results dry up, update as shown above: search sites change often.
 
 ### Project goals
 - [x] Reachable within my network through port 6969
@@ -25,4 +42,5 @@ docker compose pull && docker compose up -d   # update, if results dry up
 - [x] Inline markdown, code block, and think block support
 - [x] Mobile browser support
 - [x] Web search
+- [x] Runs as a Docker container
 

@@ -60,7 +60,7 @@ Facts, tested on `qwen4-radiance`:
 | `tools.go` | `web_search` via SearXNG, tool definitions, system prompt, running calls and formatting them for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
-| `docker-compose.yml` | SearXNG for web search, loopback only, settings inline |
+| `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
 | `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
@@ -92,9 +92,18 @@ Headless Firefox works for screenshots and clicks with no extra packages: `firef
 - Trust `ls`/git over search indexes: a grep index once returned a phantom file with plausible content. Verify filenames against the working tree before writing docs about them.
 - Security posture: no auth by design (LAN); API key never reaches the browser; all rendered markdown through DOMPurify.
 
+## Docker
+
+- `docker compose up -d --build` runs everything on 6969. To test beside the user's instance: `PORT=6970 SEARXNG_PORT=8889 DATA_DIR=<temp copy> docker compose -p sli-test up -d --build`, then `down` with the same variables and `-p`.
+- The AI server is reached as `host.docker.internal:8000`; the `.local` name also resolved from a container.
+- `./data` is a bind mount and must exist (`create_host_path: false`): Docker would create it as root and saving would fail. The container runs as uid 1000 on a read-only file system, so only `/data` is writable.
+- `/etc/localtime` is mounted because the search prompt states today's date.
+- `scratch` has no CA certificates: add them once the app itself fetches https pages.
+
 ## Run / deploy
 
 ```sh
+# Option 0: Docker, see above and README.md
 # Option 1: use .env (git-ignored, copy from template)
 cp .env.example .env   # then edit API_KEY=...
 go run .

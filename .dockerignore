@@ -1,0 +1,6 @@
+# Only what the build needs, so .env and data/ can never end up in an image.
+*
+!go.mod
+!*.go
+*_test.go
+!static

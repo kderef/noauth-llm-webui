@@ -1,15 +1,49 @@
-# SearXNG, the search engine behind the web search tool.
-#   start:  docker compose up -d
-#   update: docker compose pull && docker compose up -d
+# The whole app: chat page plus SearXNG, the search engine behind web search.
+# Settings come from .env, see README.md.
+#   start:  docker compose up -d --build
+#   update: docker compose pull && docker compose up -d --build
 name: simple-llm-interface
 
 services:
+  app:
+    build: .
+    image: simple-llm-interface
+    pull_policy: build # exists only here, never in a registry
+    restart: unless-stopped
+    depends_on: [searxng]
+    ports:
+      - "${PORT:-6969}:6969"
+    # Owner of the data folder, so chats stay readable outside the container too.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    environment:
+      API_KEY: ${API_KEY:?set it in .env, see README.md}
+      # The AI server runs on this machine; host.docker.internal is Docker's name for it.
+      API_BASE_URL: ${API_BASE_URL:-http://host.docker.internal:8000/v1}
+      SEARXNG_URL: http://searxng:8080
+      HOST: 0.0.0.0
+      PORT: 6969
+      DATA_DIR: /data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:-./data}
+        target: /data
+        bind:
+          create_host_path: false # Docker would create it as root, and saving would fail
+          selinux: Z
+      # The model is told today's date, so the container needs the local time zone.
+      - /etc/localtime:/etc/localtime:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   searxng:
     # Not pinned on purpose: search sites change often and old versions stop working.
     image: docker.io/searxng/searxng:latest
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080" # this machine only, never the LAN
+      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080" # this machine only; for running the app without Docker
     environment:
       # SearXNG refuses to start with its default secret. Nothing here depends on
       # it being private: loopback only, with the image proxy off.
