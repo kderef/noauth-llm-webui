@@ -12,7 +12,8 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 - **Post-M1 hotfix** (commit `34308ac`): static asset path bug — mux serves the embedded `static/` dir at `/`, so `/app.js` not `/static/app.js`; browser got a 404 and all UI wiring (model dropdown, Enter-to-send) was dead. Also repaired a malformed `<option value="""low"`. Verify served paths against the mux before assuming JS is broken.
 - **Radiance preflight resolved** (see below) — endpoint reachable unsandboxed, native `reasoning_effort`, separate `reasoning_content` streaming field, all models vision-capable.
 - **M2 complete** — vendored marked 15.0.7 / DOMPurify 3.2.6 / highlight.js 11.11.1 (+atom-one-dark css) in `static/vendor/`; markdown+code rendering with copy buttons; collapsible reasoning `<details>`; rAF-throttled streaming re-render; `/api/upload` (base64 JSON, 2 MB cap, in-memory store consumed on chat send); attachments folded into last user message as multimodal parts (`image_url` data URIs for images, fenced text blocks otherwise). Mobile layout pass done (`100dvh`, safe-area insets, ≥16px input font).
-- **Next: M3** — persistence (client id, conversation storage, sidebar). Then M4 polish (PLAN.md).
+- **M3 complete** — persistence (commits `d7c8159` backend, `de7be5b` frontend): client UUID in localStorage sent as `X-Client-ID`; conversations persisted at `<DATA_DIR|data>/<client-id>/conversations/<id>.json` (atomic temp+rename writes under a mutex). Sidebar (drawer <768px) with new/load/delete + restore-last. **Server injects stored history** — the browser sends only the newest user message; SSE `done` is emitted *after* persistence so a sidebar refresh can't race the save. Learned: `crypto.randomUUID()` requires a secure context → plain-HTTP LAN origins need a `getRandomValues` fallback.
+- **Next: M4** — polish (PLAN.md).
 - README goals include a user-added fifth checkbox: **mobile browser support** — responsive layout + iOS Safari quirks (`100dvh`, ≥16px inputs to avoid focus-zoom, safe-area insets). Handled in PLAN.md frontend design; layout in M2, verified in M4.
 
 ## Stack (decided — don't relitigate)
@@ -23,12 +24,13 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 ## Code layout
 
 - `main.go` — `newMux()` builds all routes; `main()` just listens. Extend `newMux()` for new endpoints.
-- `chat.go` — `/api/models` passthrough + `/api/chat` SSE proxy (delta normalization, effort whitelist).
+- `chat.go` — `/api/models` passthrough + `/api/chat` SSE proxy (delta normalization, effort whitelist; injects stored history when a valid `conversation_id` is present, persists the reply via `persistChatTurn` after streaming).
+- `conversations.go` — persistence: per-client JSON files under the data dir, atomic writes, id validation (`validIDRe`), title derivation, `/api/conversations*` handlers.
 - `static/index.html` + `static/app.js` — chat UI (embedded via go:embed): markdown/code/reasoning rendering, attachment chips + upload.
 - `upload.go` — `/api/upload`: base64 JSON decode, 2 MB cap, in-memory map (`uploads`) consumed by `takeUpload()` when a chat request references an id. No disk persistence yet (attachments are single-message ephemeral).
 - `static/vendor/` — marked, DOMPurify, highlight.js + theme css; served at `/vendor/*` via the same embedded FS.
 - `main_test.go` — handler tests via `httptest.NewRecorder` + `httptest.Server` fake upstream (no sockets to real hosts — required, see sandbox quirks).
-- Planned but not implemented: `/api/conversations*`, `/api/upload`; persistence under `data/<client-id>/`; identity via `X-Client-ID` header. Full spec in PLAN.md.
+- Done in M3: `/api/conversations*`, disk persistence, `X-Client-ID` identity. Still open: persisting uploaded attachments to disk (`/api/upload` store is still in-memory). Full spec in PLAN.md.
 
 ## Upstream endpoint — VERIFIED (M1)
 
