@@ -48,6 +48,19 @@ func isTitleRequest(payload map[string]any) bool {
 	return strings.HasPrefix(content, "Summarize")
 }
 
+// waitForTitle blocks until the background title rewrite has been saved, so it
+// can't still be writing while the test's temp dir is removed.
+func waitForTitle(t *testing.T, st *store, convID string) {
+	t.Helper()
+	for range 250 {
+		if conv, ok := st.load(testClientID, convID); ok && conv.Title == "Model Title" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Error("model-generated title never arrived")
+}
+
 func doChat(t *testing.T, h http.Handler, body, clientID string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
@@ -232,6 +245,7 @@ func TestChatEmitsTitlePendingOnNewConversation(t *testing.T) {
 	if !strings.Contains(out[metaIdx:], `"title_pending":true`) {
 		t.Errorf("meta payload missing title_pending in:\n%s", out[metaIdx:])
 	}
+	waitForTitle(t, newStore(), testConvID)
 }
 
 // The "New chat" button creates an empty conversation immediately so it appears
@@ -332,6 +346,7 @@ func TestCreateConversationEndpoint(t *testing.T) {
 	if len(loaded.Messages) < 2 {
 		t.Errorf("conversation has %d messages, want user+assistant at least", len(loaded.Messages))
 	}
+	waitForTitle(t, newStore(), conv.ID)
 }
 
 func TestDeriveTitle(t *testing.T) {

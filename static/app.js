@@ -23,7 +23,15 @@ const newChatBtn = document.getElementById("newChat");
 const menuBtn = document.getElementById("menuBtn");
 const headerTitle = document.getElementById("headerTitle");
 
-let controller = null;
+// Replies in flight, by conversation id. Each entry owns its live DOM nodes, so
+// the user can open another chat and come back while a reply is streaming.
+const streams = new Map();
+// Prompts whose send failed, by conversation id, to put back in the composer.
+const failedDrafts = new Map();
+// Ids in the sidebar as of the last successful list request.
+let lastConvIds = [];
+// Bumped on every navigation so a slow response can't replace a newer choice.
+let navSeq = 0;
 // pending uploads: attachment_id -> {name, is_text}
 const pendingAttachments = new Map();
 
@@ -88,6 +96,32 @@ function renderMarkdown(text) {
   return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } });
 }
 
+// Resolves to whether the copy worked. navigator.clipboard only exists in secure
+// contexts, so plain-HTTP LAN access needs the execCommand fallback.
+async function copyText(text) {
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // permission denied: try the fallback
+    }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
+
 // Adds copy buttons and highlights code blocks in a freshly rendered element.
 function decorateCodeBlocks(container) {
   for (const pre of container.querySelectorAll("pre")) {
@@ -95,7 +129,7 @@ function decorateCodeBlocks(container) {
     if (!code) continue;
     hljs.highlightElement(code);
 
-    if (pre.parentElement.querySelector(".code-header")) continue;
+    if (pre.previousElementSibling?.classList.contains("code-header")) continue;
 
     const header = document.createElement("div");
     header.className = "code-header";
@@ -107,11 +141,12 @@ function decorateCodeBlocks(container) {
     copyBtn.className = "copy-btn";
     copyBtn.textContent = "Copy";
     copyBtn.addEventListener("click", () => {
-      navigator.clipboard.writeText(code.textContent).then(() => {
-        copyBtn.textContent = "Copied!";
+      copyText(code.textContent).then((ok) => {
+        copyBtn.textContent = ok ? "Copied!" : "Copy failed";
         setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
       });
     });
+    header.append(langEl, copyBtn);
     // Prepend the header inside a relative wrapper so absolute-positioned
     // code (highlight.js) doesn't overlap the language label.
     const wrap = document.createElement("div");
@@ -264,13 +299,47 @@ function createReasoningBlock() {
   return { details, summary, p };
 }
 
+function nearBottom() {
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+}
+
+// Send/Stop reflect the conversation on screen, not streams in other chats.
+function updateComposer() {
+  const streaming = streams.has(convId);
+  sendBtn.hidden = streaming;
+  stopBtn.hidden = !streaming;
+}
+
+// Puts a failed prompt and its attachments back in the composer. Anything typed
+// in the meantime is kept below it.
+function restoreFailedDraft(id) {
+  const draft = failedDrafts.get(id);
+  if (!draft) return;
+  failedDrafts.delete(id);
+  input.value = [draft.content, input.value].filter(Boolean).join("\n\n");
+  input.dispatchEvent(new Event("input")); // resize
+  for (const [attachmentId, info] of draft.attachments) {
+    pendingAttachments.set(attachmentId, info);
+    appendAttachmentChip(attachmentId, info.name);
+  }
+  if (draft.error) appendMsg("error", `Error: ${draft.error}`);
+}
+
+function appendStreamNotice(div, text) {
+  const el = document.createElement("div");
+  el.className = "stream-error";
+  el.textContent = text;
+  div.append(el);
+}
+
 async function sendMessage(e) {
   e.preventDefault();
   const content = input.value.trim();
-  if ((!content && pendingAttachments.size === 0) || controller) return;
+  const id = convId; // the user may open another chat while this one streams
+  if ((!content && pendingAttachments.size === 0) || streams.has(id)) return;
 
-  appendMsg("user", content || "(attachments only)");
-  const attachmentIds = [...pendingAttachments.keys()];
+  const userDiv = appendMsg("user", content || "(attachments only)");
+  const attachments = [...pendingAttachments];
   attachRow.innerHTML = "";
   pendingAttachments.clear();
 
@@ -292,55 +361,62 @@ async function sendMessage(e) {
   let reasoningBlock = null;
   let rawText = ""; // full accumulated markdown for the assistant message
   let streamError = null; // set when the server emits an in-stream error event
+  let warning = null; // reply is complete, but the server could not save it
   let titlePending = false; // server is rewriting this thread's title in the background
 
-  controller = new AbortController();
-  const convIdAtSend = convId; // watchForTitle must not chase a newer thread
-  sendBtn.hidden = true;
-  stopBtn.hidden = false; // show immediately so the button never disappears while waiting for first token
+  const stream = { controller: new AbortController(), nodes: [userDiv, assistantDiv], reattached: false, deleted: false };
+  streams.set(id, stream);
+  updateComposer(); // show Stop immediately, before the first token
+
+  // Runs a DOM change and follows the output only when this chat is on screen and
+  // the user was already at the bottom; never fights someone who scrolled up.
+  const keepingScroll = (change) => {
+    const follow = assistantDiv.isConnected && nearBottom();
+    change();
+    if (follow) log.scrollTop = log.scrollHeight;
+  };
 
   // Throttle markdown re-renders to one per animation frame.
-  let renderPending = false;
+  let renderFrame = 0;
   // Rewrites the bubble's content; innerHTML clobbers children, so the
   // reasoning block (a live DOM node) must be re-attached after every render.
   const renderAssistant = () => {
+    // A frame still queued from the last delta would wipe notices added later.
+    cancelAnimationFrame(renderFrame);
+    renderFrame = 0;
     assistantDiv.innerHTML = renderMarkdown(rawText);
     if (reasoningBlock) assistantDiv.prepend(reasoningBlock.details); // keep it inside the bubble
     decorateCodeBlocks(assistantDiv);
   };
   const scheduleRender = () => {
-    if (renderPending) return;
-    renderPending = true;
-    requestAnimationFrame(() => {
-      renderPending = false;
-      renderAssistant();
-      // Only follow the stream when the user is already at the bottom; never
-      // fight someone who scrolled up to read earlier output.
-      const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-      if (nearBottom) log.scrollTop = log.scrollHeight;
-    });
+    if (!renderFrame) renderFrame = requestAnimationFrame(() => keepingScroll(renderAssistant));
   };
 
+  let aborted = false;
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Client-ID": clientId },
       body: JSON.stringify({
         model: modelSel.value,
-        conversation_id: convId,
+        conversation_id: id,
         messages: [{ role: "user", content }],
-        reasoning_effort: effort || undefined,
-        attachment_ids: attachmentIds.length ? attachmentIds : undefined,
+        reasoning_effort: effort || "none", // omitting it would leave thinking to the model's default
+        attachment_ids: attachments.length ? attachments.map(([key]) => key) : undefined,
       }),
-      signal: controller.signal,
+      signal: stream.controller.signal,
     });
 
     if (!res.ok) {
       // 502 means the AI server went down between page load and this send.
-      if (res.status === 502) setServerOffline(true);
-      startServerRetry();
+      if (res.status === 502) {
+        setServerOffline(true);
+        startServerRetry();
+      }
       throw new Error(await apiError(res));
     }
+    // Reopen this chat after a reload, also when it never went through "New chat".
+    if (convId === id) localStorage.setItem("last_conv_id", id);
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -367,14 +443,19 @@ async function sendMessage(e) {
             streamError = String(delta.error);
             continue;
           }
+          if (delta.warning) {
+            warning = String(delta.warning);
+            continue;
+          }
           if (delta.reasoning) {
-            if (!reasoningBlock) {
-              hideLoading();
-              reasoningBlock = createReasoningBlock();
-              assistantDiv.prepend(reasoningBlock.details);
-            }
-            reasoningBlock.p.textContent += delta.reasoning;
-            log.scrollTop = log.scrollHeight;
+            keepingScroll(() => {
+              if (!reasoningBlock) {
+                hideLoading();
+                reasoningBlock = createReasoningBlock();
+                assistantDiv.prepend(reasoningBlock.details);
+              }
+              reasoningBlock.p.textContent += delta.reasoning;
+            });
           }
           if (delta.content) {
             hideLoading();
@@ -390,64 +471,65 @@ async function sendMessage(e) {
         }
       }
     }
+    if (streamError) throw new Error(streamError);
 
-    // Final render without further throttling.
-    renderAssistant();
-
-    if (streamError) {
-      // Keep whatever streamed so far, but surface the failure on the bubble.
-      reasoningBlock = null; // detach before innerHTML rewrite clobbers it…
-      assistantDiv.innerHTML = renderMarkdown(rawText);
-      const errEl = document.createElement("div");
-      errEl.className = "stream-error";
-      errEl.textContent = `Stream error: ${streamError}`;
-      assistantDiv.append(errEl);
-      decorateCodeBlocks(assistantDiv);
-    }
+    keepingScroll(() => {
+      renderAssistant(); // final render without further throttling
+      if (warning) appendStreamNotice(assistantDiv, warning);
+    });
   } catch (e) {
-    if (e.name !== "AbortError") {
-      // If a partial reply already streamed, keep it and append the failure
-      // instead of silently discarding the user's context.
-      if (rawText) {
+    aborted = e.name === "AbortError";
+    if (rawText) {
+      // Keep what already streamed (the server saved it too) and surface the failure.
+      keepingScroll(() => {
         renderAssistant();
-        const errEl = document.createElement("div");
-        errEl.className = "stream-error";
-        errEl.textContent = `Error: ${e.message}`;
-        assistantDiv.append(errEl);
-      } else {
-        assistantDiv.remove();
-        appendMsg("error", `Error: ${e.message}`);
+        if (!aborted) appendStreamNotice(assistantDiv, `Error: ${e.message}`);
+      });
+    } else {
+      // Nothing came back, so the server saved nothing: undo the send.
+      userDiv.remove();
+      assistantDiv.remove();
+      if (!stream.deleted) {
+        failedDrafts.set(id, { content, attachments, error: aborted ? null : e.message });
       }
-    } else if (!rawText) {
-      assistantDiv.remove(); // aborted before any content — drop the empty bubble
     }
   } finally {
     hideLoading();
     if (reasoningBlock) {
       reasoningBlock.summary.replaceChildren(document.createTextNode("Thought process"));
     }
-    controller = null;
-    sendBtn.hidden = false;
-    stopBtn.hidden = true;
-    // Server persists the turn before emitting "done", so the list is safe to
-    // refresh here even on aborts/errors (title may lag one turn; harmless).
+    streams.delete(id);
+    updateComposer();
+    // A chat that isn't in the sidebar can't be reopened, so restore right away.
+    if (convId === id || !lastConvIds.includes(id)) restoreFailedDraft(id);
+    // The server persists before it ends the stream, so the list is safe to
+    // refresh here. On Stop we hang up first; give it a moment to save.
+    if (aborted) await new Promise((r) => setTimeout(r, 400));
+    // Reopened mid-stream: the history may have been fetched just after the save,
+    // which would show the turn twice. Reload it from the server.
+    if (stream.reattached && convId === id && !streams.has(id) && !aborted && !streamError && !warning) {
+      loadConversation(id, { keepScroll: true });
+    }
     refreshConversations().then(() => {
-      if (titlePending) watchForTitle(convIdAtSend);
+      if (titlePending) watchForTitle(id);
     });
-    input.focus();
+    if (convId === id) input.focus();
   }
 }
 
 form.addEventListener("submit", sendMessage);
 
 stopBtn.addEventListener("click", () => {
-  if (controller) controller.abort();
+  streams.get(convId)?.controller.abort();
 });
 
 input.addEventListener("keydown", (e) => {
   // On phones/tablets Enter should insert a newline; send is the button's job.
   const touchDevice = window.matchMedia("(pointer: coarse)").matches;
-  if (e.key === "Enter" && !e.shiftKey && !touchDevice) {
+  // While an input method is composing (Chinese, Japanese, Korean…), Enter only
+  // confirms the candidate; Safari reports that as keyCode 229.
+  const composing = e.isComposing || e.keyCode === 229;
+  if (e.key === "Enter" && !e.shiftKey && !touchDevice && !composing) {
     e.preventDefault();
     form.requestSubmit();
   }
@@ -536,6 +618,7 @@ function setHeaderTitle(title) {
   headerTitle.textContent = title || "Simple LLM Interface";
 }
 
+// Returns whether the list loaded, so callers can tell "no chats" from "failed".
 async function refreshConversations() {
   try {
     const res = await fetch("/api/conversations", { headers: { "X-Client-ID": clientId } });
@@ -567,16 +650,24 @@ async function refreshConversations() {
       convList.appendChild(item);
     }
     setActiveConv();
+    return true;
   } catch (e) {
     appendMsg("error", `Conversation list failed: ${e.message}`);
+    return false;
   }
 }
 
-async function loadConversation(id) {
+async function loadConversation(id, { keepScroll = false } = {}) {
+  const seq = ++navSeq;
+  const live = streams.get(id);
   try {
     const res = await fetch(`/api/conversations/${id}`, { headers: { "X-Client-ID": clientId } });
     if (!res.ok) throw new Error(await apiError(res));
     const conv = await res.json();
+    if (seq !== navSeq) return; // the user has opened something else since
+    // The reply finished while we were fetching: this copy may predate the save.
+    if (live && streams.get(id) !== live) return loadConversation(id, { keepScroll });
+    const scrollTop = log.scrollTop;
     convId = conv.id;
     localStorage.setItem("last_conv_id", convId);
     setHeaderTitle(conv.title); // derived first-message title; background rewrite syncs after the poll
@@ -584,7 +675,15 @@ async function loadConversation(id) {
     for (const m of conv.messages || []) {
       appendMsg(m.role, String(m.content ?? ""), m.reasoning ? String(m.reasoning) : undefined);
     }
-    log.scrollTop = 0; // history loads top-down; stay at the start
+    if (live) {
+      live.reattached = true;
+      log.append(...live.nodes); // this chat's reply is still streaming
+      log.scrollTop = log.scrollHeight;
+    } else {
+      log.scrollTop = keepScroll ? scrollTop : 0; // history loads top-down; stay at the start
+    }
+    updateComposer();
+    restoreFailedDraft(id);
     setActiveConv();
     closeSidebar();
   } catch (e) {
@@ -606,7 +705,7 @@ async function watchForTitle(id) {
       const conv = await res.json();
       if (conv.title && conv.title !== prev) {
         refreshConversations();
-        setHeaderTitle(conv.title); // background title rewrite just landed
+        if (id === convId) setHeaderTitle(conv.title); // background title rewrite just landed
         return;
       }
     } catch {
@@ -621,17 +720,28 @@ async function deleteConversation(id) {
     // first check if the conversation to delete is empty
     const convRes = await fetch(`/api/conversations/${id}`, { method: "GET", headers: { "X-Client-ID": clientId } });
     const convJson = await convRes.json();
-    if ((convJson["messages"] || []).length > 0) { // check if messages is not empty
+    // a first turn still streaming isn't stored yet, but is worth confirming too
+    if ((convJson["messages"] || []).length > 0 || streams.has(id)) {
       if (!confirm("Delete this conversation?")) return;
+    }
+
+    const live = streams.get(id);
+    if (live) {
+      live.deleted = true;
+      live.controller.abort();
     }
 
     // delete
     const res = await fetch(`/api/conversations/${id}`, { method: "DELETE", headers: { "X-Client-ID": clientId } });
     if (!res.ok && res.status !== 204) throw new Error(await apiError(res));
+    failedDrafts.delete(id);
+    if (localStorage.getItem("last_conv_id") === id) localStorage.removeItem("last_conv_id");
     if (id === convId) {
+      navSeq++;
       log.innerHTML = "";
       setHeaderTitle(""); // deleted the open chat: back to the app name
       convId = uuid(); // next message creates a fresh one
+      updateComposer();
     }
     refreshConversations();
   } catch (e) {
@@ -640,20 +750,31 @@ async function deleteConversation(id) {
 }
 
 async function startNewChat() {
-  log.innerHTML = "";
-  setHeaderTitle(""); // new thread starts untitled
+  const seq = ++navSeq;
+  let newId;
+  let error = null;
   try {
     // Persist an empty conversation up front so it appears in the sidebar
     // (and survives a reload) before the first message is sent.
     const res = await fetch("/api/conversations", { method: "POST", headers: { "X-Client-ID": clientId } });
     if (!res.ok) throw new Error(await apiError(res));
-    convId = (await res.json()).id;
+    newId = (await res.json()).id;
   } catch (e) {
     // Server unreachable/offline: fall back to a local id; it gets created
     // server-side on the first send.
-    appendMsg("error", `Could not create conversation: ${e.message}`);
-    convId = uuid();
+    error = `Could not create conversation: ${e.message}`;
+    newId = uuid();
   }
+  if (seq !== navSeq) {
+    refreshConversations(); // the user opened another chat meanwhile; just list the new one
+    return;
+  }
+  // Switch only now: until the id is known, the old chat is still the open one.
+  convId = newId;
+  log.innerHTML = "";
+  setHeaderTitle(""); // new thread starts untitled
+  if (error) appendMsg("error", error);
+  updateComposer();
   localStorage.setItem("last_conv_id", convId);
   refreshConversations(); // rebuilds the list (newest-first puts it on top) and highlights it
   closeSidebar();
@@ -690,8 +811,10 @@ async function restoreLastConversation(ids) {
 }
 
 loadModels();
-let lastConvIds = [];
-refreshConversations().then(async () => {
+refreshConversations().then(async (listed) => {
+  // Without a list we can't tell whether the saved chat still exists; keep the
+  // pointer so the next reload can reopen it.
+  if (!listed) return;
   try {
     await restoreLastConversation(lastConvIds);
     setActiveConv(); // highlight the restored (or freshly created) chat in the sidebar

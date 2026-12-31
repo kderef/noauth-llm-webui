@@ -72,27 +72,58 @@ func (st *store) convDir(clientID string) string {
 	return filepath.Join(st.dataDir, clientID, "conversations")
 }
 
+// errNoConversation reports an update to a conversation that is not on disk.
+var errNoConversation = errors.New("conversation does not exist")
+
 // load returns the conversation, or (nil, false) when it does not exist.
 func (st *store) load(clientID, convID string) (*conversation, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-
-	raw, err := os.ReadFile(filepath.Join(st.convDir(clientID), convID+".json"))
-	if err != nil {
-		return nil, false
-	}
-	var conv conversation
-	if err := json.Unmarshal(raw, &conv); err != nil {
-		return nil, false
-	}
-	return &conv, true
+	conv, err := st.read(clientID, convID)
+	return conv, err == nil
 }
 
 // save writes the conversation atomically (temp file + rename in the same dir).
 func (st *store) save(clientID string, conv *conversation) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	return st.write(clientID, conv)
+}
 
+// update applies fn to the stored conversation under a single lock, so concurrent
+// changes (another turn, a title, a delete) cannot be overwritten by a stale copy.
+// A missing conversation is an error when mustExist is set, else it is created.
+func (st *store) update(clientID, convID string, mustExist bool, fn func(*conversation)) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	conv, err := st.read(clientID, convID)
+	if errors.Is(err, os.ErrNotExist) {
+		if mustExist {
+			return errNoConversation
+		}
+		conv = &conversation{ID: convID, CreatedAt: time.Now()}
+	} else if err != nil {
+		return err // unreadable file: don't replace it with a new one
+	}
+	fn(conv)
+	return st.write(clientID, conv)
+}
+
+// read loads one record; callers hold st.mu.
+func (st *store) read(clientID, convID string) (*conversation, error) {
+	raw, err := os.ReadFile(filepath.Join(st.convDir(clientID), convID+".json"))
+	if err != nil {
+		return nil, err
+	}
+	var conv conversation
+	if err := json.Unmarshal(raw, &conv); err != nil {
+		return nil, err
+	}
+	return &conv, nil
+}
+
+// write stores one record; callers hold st.mu.
+func (st *store) write(clientID string, conv *conversation) error {
 	dir := st.convDir(clientID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -178,44 +209,35 @@ func (st *store) create(clientID string) (*conversation, error) {
 	return conv, nil
 }
 
-// appendTurn loads (or creates) the conversation, appends the user messages and
-// the assistant reply, and re-saves. Titles are derived from the first user
-// message. Returns the saved conversation id.
-func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, assistantText string) (string, error) {
-	now := time.Now()
+// appendTurn appends the user messages and the assistant reply to a conversation.
+// Titles are derived from the first user message. With mustExist, a conversation
+// deleted since the turn started is not brought back (errNoConversation).
+func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, assistantText, reasoning string, mustExist bool) error {
+	return st.update(clientID, convID, mustExist, func(conv *conversation) {
+		if conv.ID == "" {
+			conv.ID = convID
+		}
+		if model != "" {
+			conv.Model = model
+		}
 
-	conv, ok := st.load(clientID, convID)
-	if !ok {
-		conv = &conversation{ID: convID, CreatedAt: now}
-	}
-	if conv.ID == "" {
-		conv.ID = convID
-	}
-	if model != "" {
-		conv.Model = model
-	}
+		for _, m := range userMsgs {
+			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content)})
+		}
+		if text := strings.TrimSpace(assistantText); text != "" {
+			conv.Messages = append(conv.Messages, message{Role: "assistant", Content: text, Reasoning: strings.TrimSpace(reasoning)})
+		}
 
-	for _, m := range userMsgs {
-		conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content)})
-	}
-	if text := strings.TrimSpace(assistantText); text != "" {
-		conv.Messages = append(conv.Messages, message{Role: "assistant", Content: text})
-	}
-
-	if conv.Title == "" {
-		for _, m := range conv.Messages {
-			if m.Role == "user" {
-				conv.Title = deriveTitle(contentToString(m.Content))
-				break
+		if conv.Title == "" {
+			for _, m := range conv.Messages {
+				if m.Role == "user" {
+					conv.Title = deriveTitle(contentToString(m.Content))
+					break
+				}
 			}
 		}
-	}
-	conv.UpdatedAt = now
-
-	if err := st.save(clientID, conv); err != nil {
-		return "", fmt.Errorf("save conversation: %w", err)
-	}
-	return conv.ID, nil
+		conv.UpdatedAt = time.Now()
+	})
 }
 
 // contentToString flattens a message body to plain text (string as-is; multimodal

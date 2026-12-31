@@ -1,7 +1,11 @@
 # Simple LLM Interface
 > A simple LLM web interface like ChatGPT, but without all the hassle
 
-No login or authentication; LAN-only web server on `0.0.0.0:6969`. Conversations are stored per client, identified client-side. Proxies the Radiance OpenAI-compatible endpoint at http://localhost:8000/v1 with api key REMOVED_API_KEY (server-side only).
+No login or authentication; LAN-only web server on `0.0.0.0:6969`. Conversations are stored per client, identified client-side. Proxies the Radiance OpenAI-compatible endpoint at http://localhost:8000/v1. The API key stays server-side and comes from the `RADIANCE_API_KEY` environment variable, which is required:
+
+```sh
+RADIANCE_API_KEY=... go run .
+```
 
 ### Project goals
 - [x] Reachable within my network through port 6969

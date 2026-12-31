@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -15,8 +16,9 @@ import (
 	"time"
 )
 
-// defaultAPIKey is the key from README.md; overridable via RADIANCE_API_KEY.
-const defaultAPIKey = "REMOVED_API_KEY"
+// maxChatBodyBytes caps a chat request. The browser only sends the newest message
+// plus attachment ids, so this is generous for pasted text.
+const maxChatBodyBytes = 4 << 20
 
 var validEfforts = map[string]bool{
 	"none": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true,
@@ -46,9 +48,6 @@ func fetchModels(ctx context.Context, baseURL, apiKey string) (int, []byte, erro
 func handleModels(w http.ResponseWriter, r *http.Request) {
 	baseURL := envOr("RADIANCE_BASE_URL", "http://localhost:8000/v1")
 	apiKey := os.Getenv("RADIANCE_API_KEY")
-	if apiKey == "" {
-		apiKey = defaultAPIKey
-	}
 
 	status, body, err := fetchModels(r.Context(), baseURL, apiKey)
 	if err != nil {
@@ -73,9 +72,13 @@ type chatRequest struct {
 type message struct {
 	Role    string      `json:"role"`
 	Content interface{} `json:"content"` // string, or []map for multimodal parts
+	// Reasoning is stored so thinking blocks survive a reload; it is display-only
+	// and never sent back upstream.
+	Reasoning string `json:"reasoning,omitempty"`
 }
 
 type upstreamChunk struct {
+	Error   json.RawMessage `json:"error"` // some failures arrive in-stream after a 200
 	Choices []struct {
 		Delta struct {
 			Content          string `json:"content"`
@@ -86,12 +89,13 @@ type upstreamChunk struct {
 }
 
 func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiKey string) {
-	if apiKey == "" {
-		apiKey = defaultAPIKey
-	}
-
 	var req chatRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxChatBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if isTooLarge(err) {
+			http.Error(w, `{"error":"message too large"}`, http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
 		return
 	}
@@ -99,6 +103,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	if req.Model == "" || len(req.Messages) == 0 {
 		http.Error(w, `{"error":"model and messages required"}`, http.StatusBadRequest)
 		return
+	}
+
+	for i := range req.Messages {
+		req.Messages[i].Reasoning = "" // display-only field, never forwarded
 	}
 
 	if err := attachUploads(&req); err != nil {
@@ -120,8 +128,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// server-side so upstream always sees the full thread.
 	var history []message
 	isNewConv := false
+	existed := false // lets the save tell "first turn" apart from "deleted mid-stream"
 	if persist {
 		if conv, ok := st.load(cid, convID); ok {
+			existed = true
 			for _, m := range conv.Messages {
 				history = append(history, message{Role: m.Role, Content: m.Content})
 			}
@@ -186,7 +196,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	flusher := w.(http.Flusher)
-	var reply strings.Builder // accumulated assistant text for persistence
+	var reply, reasoning strings.Builder // accumulated for persistence
+	finished := false                    // saw [DONE] or a finish_reason
+	streamErr := ""                      // failure to report to the browser
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -195,6 +207,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 		data := strings.TrimPrefix(line, "data: ")
 		if data == "[DONE]" {
+			finished = true
 			break // the single done event is emitted after persistence, below
 		}
 
@@ -204,6 +217,10 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			continue
 		}
 
+		if msg := upstreamErrorText(chunk.Error); msg != "" {
+			streamErr = "upstream error: " + msg
+			break
+		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
@@ -212,6 +229,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		if delta.Content != "" {
 			reply.WriteString(delta.Content)
 		}
+		reasoning.WriteString(delta.ReasoningContent)
 		hasContent := delta.Content != "" || delta.ReasoningContent != ""
 
 		if hasContent {
@@ -224,45 +242,87 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 
 		if chunk.Choices[0].FinishReason != nil {
+			finished = true
 			break // the single done event is emitted after persistence, below
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		// Stream died mid-response (headers already sent, so we can only signal
-		// via an SSE error event instead of an HTTP status).
-		log.Printf("/api/chat: scanner error: %v", err)
-		eventData, _ := json.Marshal(map[string]string{"error": "upstream stream failed"})
-		fmt.Fprintf(w, "event: error\ndata: %s\n\n", eventData)
-		flusher.Flush()
-		return
+	if streamErr == "" && !finished {
+		// Upstream died, closed early, or the browser went away (Stop / reload).
+		if err := scanner.Err(); err != nil {
+			log.Printf("/api/chat: scanner error: %v", err)
+			streamErr = "upstream stream failed"
+		} else {
+			streamErr = "upstream closed the stream early"
+		}
+	}
+	if streamErr != "" {
+		log.Printf("/api/chat: incomplete stream: %s", streamErr)
 	}
 
-	if persist {
-		// Persist only the new user messages + this reply; history is already on disk.
-		// Runs even after an aborted stream so partial turns are not lost.
-		if _, err := st.appendTurn(cid, convID, req.Model, req.Messages, reply.String()); err != nil {
-			log.Printf("/api/chat: persist turn: %v", err)
-		} else if isNewConv {
-			// Title refresh happens in the background so it never delays "done";
-			// the UI already shows the derived title and picks up the model's
-			// version on its next sidebar load.
-			go generateTitle(st, baseURL, apiKey, cid, convID, req.Model, firstUserText(req.Messages), reply.String())
+	// A stopped or broken stream still keeps whatever text arrived. With no reply
+	// text at all, a failed turn is not saved and its uploads are kept: the browser
+	// puts the prompt back in the composer so it can be sent again.
+	if streamErr == "" || reply.Len() > 0 {
+		dropUploads(req.AttachmentIDs)
+
+		if persist {
+			// Persist only the new user messages + this reply; history is already on disk.
+			err := st.appendTurn(cid, convID, req.Model, req.Messages, reply.String(), reasoning.String(), existed)
+			switch {
+			case errors.Is(err, errNoConversation):
+				log.Printf("/api/chat: conversation %s deleted mid-stream, turn dropped", convID)
+			case err != nil:
+				log.Printf("/api/chat: persist turn: %v", err)
+				sendEvent(w, "warning", map[string]any{"warning": "This reply could not be saved and will be gone after a reload."})
+			case isNewConv:
+				// Title refresh happens in the background so it never delays "done".
+				// The meta event tells the client a rewrite may still land after this
+				// stream closes, so it can poll for the final sidebar title.
+				go generateTitle(st, baseURL, apiKey, cid, convID, req.Model, firstUserText(req.Messages), reply.String())
+				sendEvent(w, "meta", map[string]any{"title_pending": true})
+			}
 		}
 	}
 
-	// Tell the client a background title rewrite may still land after this stream
-	// closes, so it can poll for the final sidebar title instead of keeping the
-	// derived first-message one.
-	if persist && isNewConv {
-		eventData, _ := json.Marshal(map[string]any{"title_pending": true})
-		fmt.Fprintf(w, "event: meta\ndata: %s\n\n", eventData)
+	// Done/error is emitted only after the turn is persisted, so a client that
+	// refreshes its conversation list afterwards always sees the new messages.
+	// Headers are already sent, so failures can only be signalled in-stream.
+	if streamErr != "" {
+		sendEvent(w, "error", map[string]any{"error": streamErr})
+	} else {
+		sendEvent(w, "done", map[string]any{})
 	}
-
-	// Done is emitted only after the turn is persisted, so a client that refreshes
-	// its conversation list on "done" always sees the new title/messages.
-	fmt.Fprintf(w, "event: done\ndata: {}\n\n")
 	flusher.Flush()
+}
+
+func sendEvent(w io.Writer, event string, data map[string]any) {
+	raw, _ := json.Marshal(data)
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw)
+}
+
+// upstreamErrorText extracts a message from an in-stream "error" value, which is
+// either {"message": ...} or a bare string. Returns "" when there is no error.
+func upstreamErrorText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var obj struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.Message != "" {
+		return obj.Message
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil && s != "" {
+		return s
+	}
+	return "unknown error"
+}
+
+func isTooLarge(err error) bool {
+	var tooLarge *http.MaxBytesError
+	return errors.As(err, &tooLarge)
 }
 
 func firstUserText(msgs []message) string {
@@ -349,13 +409,10 @@ func generateTitle(st *store, baseURL, apiKey, clientID, convID, model, userText
 		return
 	}
 
-	conv, ok := st.load(clientID, convID)
-	if !ok {
-		log.Printf("title %s: conversation not found", convID)
-		return
-	}
-	conv.Title = title
-	if err := st.save(clientID, conv); err != nil {
+	// Update under one lock: a turn saved since the request started must survive,
+	// and a conversation deleted meanwhile must stay deleted.
+	err = st.update(clientID, convID, true, func(conv *conversation) { conv.Title = title })
+	if err != nil {
 		log.Printf("title %s: save: %v", convID, err)
 	} else {
 		log.Printf("title %s: set to %q", convID, title)
@@ -366,7 +423,8 @@ func generateTitle(st *store, baseURL, apiKey, clientID, convID, model, userText
 //   - images become OpenAI-style image_url data-URI parts (all upstream models report vision)
 //   - text files inline as a fenced block in a text part
 //
-// Non-image non-text attachments are dropped (extraction deferred to v2).
+// Other types are rejected (extraction deferred to v2). Uploads stay in memory
+// until the turn is kept (dropUploads), so a failed send can be retried.
 func attachUploads(req *chatRequest) error {
 	if len(req.AttachmentIDs) == 0 {
 		return nil
@@ -374,7 +432,7 @@ func attachUploads(req *chatRequest) error {
 
 	parts := make([]interface{}, 0, len(req.AttachmentIDs)+1)
 	for i, id := range req.AttachmentIDs {
-		u, ok := takeUpload(id)
+		u, ok := getUpload(id)
 		if !ok {
 			return fmt.Errorf("attachment %d not found or expired", i+1)
 		}
@@ -391,7 +449,7 @@ func attachUploads(req *chatRequest) error {
 				"text": fmt.Sprintf("\n\nAttachment: %s\n```\n%s\n```", u.Name, string(u.Data)),
 			})
 		default:
-			log.Printf("/api/chat: dropping unsupported attachment %q (%s)", u.Name, u.Mime)
+			return fmt.Errorf("attachment %d is not an image or text file", i+1)
 		}
 	}
 

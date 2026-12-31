@@ -81,7 +81,7 @@ omits the param when empty/invalid to avoid 400s.
 ### Config (env vars, with defaults)
 
 `HOST=0.0.0.0`, `PORT=6969`, `RADIANCE_BASE_URL=http://localhost:8000/v1`,
-`RADIANCE_API_KEY` (defaults to README key — already on this LAN; overridable), `DATA_DIR=./data`.
+`RADIANCE_API_KEY` (required, no default; never commit it), `DATA_DIR=./data`.
 
 ### Security notes
 

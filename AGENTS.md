@@ -9,11 +9,13 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 ## Behavior invariants (break these and things silently fail)
 
 - **Server injects stored history** — the browser sends only the newest user message plus `conversation_id`; SSE `done` is emitted *after* persistence so a sidebar refresh can't race the save.
-- **Truncated upstream** → `/api/chat` emits `event: error` and stops (no `done`). UI keeps the partial reply and shows an inline notice. Use the `apiError(res)` helper to extract `{"error":...}` bodies from upstream responses.
+- **Truncated upstream** (broken connection, in-stream `error` chunk, or no `[DONE]`/`finish_reason`) → `/api/chat` emits `event: error` and stops (no `done`). A turn with any reply text is saved, also on Stop; with none, nothing is saved and the UI puts the prompt back in the composer. UI keeps the partial reply and shows an inline notice. Use the `apiError(res)` helper to extract `{"error":...}` bodies from upstream responses.
 - **"New chat" eagerly POSTs `/api/conversations`** (empty record, server-side UUID). First-turn detection (`isNewConv`) must treat a zero-message record as new — file-absence detection was the old broken approach and would silently disable auto-title + `title_pending`. Deleting a conversation does *not* create one eagerly.
 - **Auto titles:** first persisted turn of a new conversation spawns `generateTitle()` in a goroutine (`context.Background()`, 60 s timeout — request ctx is already dead; never delays SSE `done`). Server emits `event: meta {"title_pending":true}` before `done`; frontend polls `/api/conversations/<id>` and refreshes the sidebar when the title lands.
+- **Change stored conversations only through `store.update()`** (one lock across read, change and write). Separate `load` + `save` loses turns and revives deleted chats.
+- **Streams are per conversation** (`streams` in `app.js`): the user may switch chats mid-reply, so stream code must use its own captured id, never the global `convId`, without checking they match.
 - **ResponseWriter wrappers must forward `Flush()`** or SSE streaming breaks silently (this bit `logRequests` in `newMux()`). Test helpers take `http.Handler`.
-- **Attachments are ephemeral:** `/api/upload` keeps an in-memory map; consumed on chat send via `takeUpload()`. No disk persistence yet.
+- **Attachments are ephemeral:** `/api/upload` keeps an in-memory map; read on chat send via `getUpload()` and released by `dropUploads()` only once the turn is kept, so a failed send can be retried. Unsent uploads expire after an hour and share a total size cap. No disk persistence yet.
 - Mux serves the embedded `static/` dir at `/`, so assets are `/app.js` and `/vendor/*` — there is no `/static/` prefix. Verify served paths against the mux before assuming JS is broken.
 
 ## Code layout
@@ -29,7 +31,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 
 ## Upstream endpoint — VERIFIED
 
-- `http://localhost:8000/v1`, OpenAI-compatible, Bearer key in README.md (server-side only; env override `RADIANCE_API_KEY`). Radiance v2.13.0, llama.cpp-style.
+- `http://localhost:8000/v1`, OpenAI-compatible, Bearer key from the required `RADIANCE_API_KEY` env var (server-side only; never commit it). Radiance v2.13.0, llama.cpp-style.
 - **Models:** `muse15` (cold), `qwen4-radiance` (resident, 65k ctx), `qwen4-iq3r-df2` (cold). Default selection prefers a resident model. All report `image: true` and native `reasoning_efforts: [none, minimal, low, high, xhigh]`.
 - **Reasoning:** arrives as per-chunk `delta.reasoning_content` (mapped); `delta.reasoning` is a duplicate and ignored. No inline `<think>` tags; no `chat_template_kwargs`.
 - **Thinking param:** native `reasoning_effort` string, whitelisted server-side, omitted when empty/invalid to avoid 400s.
@@ -54,7 +56,7 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 ## Run / deploy
 
 ```sh
-go run .    # http://localhost:6969 , healthz at /healthz
+RADIANCE_API_KEY=... go run .    # http://localhost:6969 , healthz at /healthz
 # LAN access (needs root, user runs it):
 sudo firewall-cmd --add-port=6969/tcp --permanent && sudo firewall-cmd --reload
 ```

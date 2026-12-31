@@ -15,6 +15,10 @@ import (
 var staticFS embed.FS
 
 func main() {
+	if os.Getenv("RADIANCE_API_KEY") == "" {
+		log.Fatal("RADIANCE_API_KEY is not set; see README.md")
+	}
+
 	host := envOr("HOST", "0.0.0.0")
 	port := envOr("PORT", "6969")
 
@@ -44,7 +48,20 @@ func newMux() http.Handler {
 		log.Fatalf("embed: %v", err)
 	}
 	mux.Handle("/", http.FileServerFS(static))
-	return logRequests(mux)
+	return logRequests(securityHeaders(mux))
+}
+
+// contentSecurityPolicy keeps rendered model output from running scripts or
+// contacting other servers (e.g. a markdown image URL that carries chat text).
+// Inline styles are allowed because index.html uses a <style> block.
+const contentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+	"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // loggingResponseWriter records the status code for request logging.

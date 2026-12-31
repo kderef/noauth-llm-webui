@@ -9,9 +9,17 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
-const maxUploadBytes = 2 << 20 // ~2 MB, matches PLAN.md cap
+const (
+	maxUploadBytes = 2 << 20 // ~2 MB, matches PLAN.md cap
+	// base64 inflates by 4/3; the rest is room for the JSON fields.
+	maxUploadBodyBytes = maxUploadBytes/3*4 + 64<<10
+	// Pending uploads across all clients, and how long an unsent one is kept.
+	maxPendingBytes = 128 << 20
+	uploadTTL       = time.Hour
+)
 
 type uploadRequest struct {
 	Name string `json:"name"`
@@ -26,11 +34,17 @@ type uploadResponse struct {
 	Size   int    `json:"size"`
 	IsText bool   `json:"is_text"`
 	Data   []byte // kept server-side; inlined into the prompt on chat send
+	added  time.Time
 }
 
 func handleUpload(w http.ResponseWriter, r *http.Request) {
 	var req uploadRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if isTooLarge(err) {
+			http.Error(w, `{"error":"file exceeds 2 MB limit"}`, http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
 		return
 	}
@@ -63,9 +77,17 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		Size:   len(raw),
 		Data:   raw,
 		IsText: isTextMime(req.Mime) || looksLikeText(raw),
+		added:  time.Now(),
+	}
+	if !entry.IsText && !strings.HasPrefix(entry.Mime, "image/") {
+		http.Error(w, `{"error":"only images and text files are supported"}`, http.StatusUnsupportedMediaType)
+		return
 	}
 
-	uploads.m[id] = &entry
+	if !addUpload(&entry) {
+		http.Error(w, `{"error":"too many pending uploads, try again later"}`, http.StatusServiceUnavailable)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -103,34 +125,57 @@ func looksLikeText(raw []byte) bool {
 	if len(sample) > 4096 {
 		sample = sample[:4096]
 	}
-	printable, nonASCII := 0, 0
+	printable := 0 // bytes >= 0x80 count too, to tolerate UTF-8 multibyte
 	for _, b := range sample {
 		if b == 0 {
 			return false
 		} else if b >= 0x20 || b == '\n' || b == '\r' || b == '\t' {
 			printable++
-		} else {
-			nonASCII++
 		}
 	}
 	total := len(sample)
-	return total > 0 && (printable+nonASCII)*5 >= total*9 // mostly printable, tolerate UTF-8 multibyte
+	return total > 0 && printable*10 >= total*9
 }
 
-// uploads is keyed by random id; values are consumed (and deleted) when a chat
-// request references them. A crash loses pending uploads — accepted tradeoff,
+// uploads is keyed by random id; values are deleted once a chat turn that
+// references them is kept, or after uploadTTL. A crash loses pending uploads — accepted tradeoff,
 // they're ephemeral attachments for the next message only.
 var uploads = struct {
 	mu sync.Mutex
 	m  map[string]*uploadResponse
 }{m: map[string]*uploadResponse{}}
 
-func takeUpload(id string) (*uploadResponse, bool) {
+// addUpload stores u, expiring old entries first. It reports false when the
+// pending uploads would exceed maxPendingBytes.
+func addUpload(u *uploadResponse) bool {
+	uploads.mu.Lock()
+	defer uploads.mu.Unlock()
+	total := len(u.Data)
+	for id, old := range uploads.m {
+		if u.added.Sub(old.added) > uploadTTL {
+			delete(uploads.m, id)
+			continue
+		}
+		total += len(old.Data)
+	}
+	if total > maxPendingBytes {
+		return false
+	}
+	uploads.m[u.ID] = u
+	return true
+}
+
+func getUpload(id string) (*uploadResponse, bool) {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
 	u, ok := uploads.m[id]
-	if ok {
+	return u, ok
+}
+
+func dropUploads(ids []string) {
+	uploads.mu.Lock()
+	defer uploads.mu.Unlock()
+	for _, id := range ids {
 		delete(uploads.m, id)
 	}
-	return u, ok
 }
