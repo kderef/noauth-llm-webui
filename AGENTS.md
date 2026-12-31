@@ -247,7 +247,9 @@ Facts:
 - The PC's firewall (Fedora Workstation default) already allows ports 1025-65535, and Radiance listens on all addresses, so the NAS can reach port 8000.
 - Wake-on-LAN is set in NetworkManager (`802-3-ethernet.wake-on-lan magic`), so it survives restarts. The PC uses real suspend (`deep`), from which the network card wakes it.
 - After waking, the containers kept running and the first answer took 7.9 s, nearly all of it loading a cold model. The kernel's `amdgpu ... MODE1 reset` lines appeared on that successful wake too, so they alone don't mean a fault.
-- **Not tested yet:** a sleep of hours (this one was 15 seconds), and a model that was loaded before the sleep: the test question went to a cold one.
+- **With a model loaded, suspending can fail** (seen 2026-12-31, 4 of 5 tries), depending on the free RAM: graphics memory has to be copied to RAM, but Radiance locks 12.5 GB of the 32 GB. The log says `Buffer eviction failed` and `Failed to put system to sleep`, and the PC comes straight back, which looks like being woken up. The network drops for a few seconds, so a chat then gets "upstream unreachable". The one that worked, at 18:35, had a model loaded too.
+- Proposed fix, not applied: `defaults: {ttl: 10m, park: unload}` in Radiance's own config (`~/radiance-compose/tp1.radiance.yaml`, outside this repo), which unloads idle models. The next question then waits about 7 s. Suspending by hand within those 10 minutes would still fail.
+- **Not tested yet:** a sleep of hours.
 
 ### Keep-awake service
 
