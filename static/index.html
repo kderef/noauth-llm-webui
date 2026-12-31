@@ -113,6 +113,13 @@
   .copy-btn { min-height: 2rem; padding: 0 0.6rem; }
   .copy-btn:hover { color: var(--fg); background: var(--raised); }
 
+  .reply-actions { margin-top: 0.5rem; margin-left: -0.6rem; font-size: 0.8rem; letter-spacing: 0; color: var(--muted); }
+
+  /* zero-height anchor so the button floats over the end of the log */
+  .jump-wrap { position: relative; z-index: 1; height: 0; }
+  #jump { position: absolute; bottom: 0.75rem; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 0.45rem; min-height: var(--tap); padding: 0 0.95rem; background: var(--hover); border: 1px solid var(--line); border-radius: 999px; font-size: 0.85rem; white-space: nowrap; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); }
+  #jump:hover { background: #31413d; }
+
   /* composer: one card, text on top, controls underneath */
   form#composer { width: 100%; max-width: calc(var(--column) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter) 1.25rem; }
   .card { background: var(--raised); border: 1px solid var(--line); border-radius: 16px; padding: 0.5rem; transition: border-color 0.15s; }
@@ -210,6 +217,12 @@
 <div id="greeting">
   <h2>What’s on your mind?</h2>
   <p id="modelHint"></p>
+</div>
+<div class="jump-wrap">
+  <button type="button" id="jump" hidden>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+    Jump to latest
+  </button>
 </div>
 <div id="offlineNotice" class="offline-notice" role="status" hidden><strong>The AI server is offline</strong>You can still read past chats. This page reconnects by itself.</div>
 <form id="composer">

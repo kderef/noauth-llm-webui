@@ -1,6 +1,7 @@
 "use strict";
 
 const log = document.getElementById("log");
+const jumpBtn = document.getElementById("jump");
 const modelSel = document.getElementById("model");
 const effortBtn = document.getElementById("effortBtn");
 const effortWrap = effortBtn.closest(".effort-wrap");
@@ -121,6 +122,28 @@ async function copyText(text) {
   }
 }
 
+function createCopyButton(label, text) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-btn";
+  btn.textContent = label;
+  btn.addEventListener("click", async () => {
+    btn.textContent = (await copyText(text)) ? "Copied!" : "Copy failed";
+    setTimeout(() => (btn.textContent = label), 1500);
+  });
+  return btn;
+}
+
+// Row under a finished reply. Copies the original markdown (trimmed, as stored),
+// without reasoning.
+// Add it after the last render: rendering replaces everything in the message.
+function appendReplyActions(div, text) {
+  const row = document.createElement("div");
+  row.className = "reply-actions";
+  row.append(createCopyButton("Copy reply", text.trim()));
+  div.append(row);
+}
+
 // Adds copy buttons and highlights code blocks in a freshly rendered element.
 function decorateCodeBlocks(container) {
   for (const pre of container.querySelectorAll("pre")) {
@@ -135,17 +158,7 @@ function decorateCodeBlocks(container) {
     const langEl = document.createElement("span");
     const match = code.className.match(/language-(\S+)/);
     langEl.textContent = match ? match[1] : "";
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.className = "copy-btn";
-    copyBtn.textContent = "Copy";
-    copyBtn.addEventListener("click", () => {
-      copyText(code.textContent).then((ok) => {
-        copyBtn.textContent = ok ? "Copied!" : "Copy failed";
-        setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
-      });
-    });
-    header.append(langEl, copyBtn);
+    header.append(langEl, createCopyButton("Copy", code.textContent));
     const wrap = document.createElement("div");
     wrap.className = "code-block";
     pre.parentNode.insertBefore(wrap, pre);
@@ -237,6 +250,7 @@ function appendMsg(role, text, reasoning) {
     div.innerHTML = renderMarkdown(text);
     decorateCodeBlocks(div);
     if (reasoning) div.prepend(createStoredReasoningBlock(reasoning));
+    if (role === "assistant" && text) appendReplyActions(div, text);
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -326,6 +340,28 @@ function createReasoningBlock() {
 function nearBottom() {
   return log.scrollHeight - log.scrollTop - log.clientHeight < 80;
 }
+
+// "Jump to latest" shows whenever the view isn't following the output. Content
+// can grow without a scroll event, so watch the log's contents and size too.
+let jumpFrame = 0;
+function updateJump() {
+  if (jumpFrame) return;
+  jumpFrame = requestAnimationFrame(() => {
+    jumpFrame = 0;
+    jumpBtn.hidden = nearBottom();
+  });
+}
+log.addEventListener("scroll", updateJump, { passive: true });
+new MutationObserver(updateJump).observe(log, { childList: true, subtree: true, attributeFilter: ["open"] });
+new ResizeObserver(updateJump).observe(log);
+
+jumpBtn.addEventListener("click", () => {
+  // Instant, not smooth: a reply growing mid-animation would leave us short of
+  // the bottom, and following would not resume.
+  log.scrollTop = log.scrollHeight;
+  // The button is about to hide. Skip on touch, where focus opens the keyboard.
+  if (!window.matchMedia("(pointer: coarse)").matches) input.focus();
+});
 
 // Send/Stop reflect the conversation on screen, not streams in other chats.
 function updateComposer() {
@@ -501,6 +537,7 @@ async function sendMessage(e) {
     keepingScroll(() => {
       renderAssistant(); // final render without further throttling
       if (warning) appendStreamNotice(assistantDiv, warning);
+      if (rawText) appendReplyActions(assistantDiv, rawText);
     });
   } catch (e) {
     aborted = e.name === "AbortError";
@@ -509,6 +546,7 @@ async function sendMessage(e) {
       keepingScroll(() => {
         renderAssistant();
         if (!aborted) appendStreamNotice(assistantDiv, `Error: ${e.message}`);
+        appendReplyActions(assistantDiv, rawText);
       });
     } else {
       // Nothing came back, so the server saved nothing: undo the send.
