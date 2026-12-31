@@ -4,7 +4,7 @@ Read `PLAN.md` first for design, architecture, and milestone history. This file 
 
 ## What this is
 
-Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator, the weather, date and public transport tools are complete. M6 is half done: attached PDFs work. **Next: PDF links in `fetch_url`**, below.
+Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.0.0:6969`, proxying an OpenAI-compatible endpoint. Goals checklist lives in `README.md`. M1–M4 complete; M5 (web search and reading pages), the calculator, the weather, date and public transport tools are complete. M6 is half done: attached PDFs work, and so do attached Word documents. **Next: PDF links in `fetch_url`**, below.
 
 ## Behavior invariants (break these and things silently fail)
 
@@ -122,7 +122,7 @@ Facts, tested on `qwen4-radiance`:
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
-| `static/` | embedded UI: `index.html`, `app.js`, `pdf.js` (reads PDFs); vendored PDF.js, marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
+| `static/` | embedded UI: `index.html`, `app.js`, `pdf.js` (reads PDFs), `docx.js` (reads Word documents); vendored PDF.js, marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
 | `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `transit_test.go`, `files_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
@@ -164,17 +164,32 @@ The user chose both uploads and links (2026-12-31), as separate steps.
 
 How uploads work:
 
-- `static/pdf.js` wraps PDF.js and is loaded with `import()` on the first PDF. The PDF itself never reaches the server: `uploadPdf()` sends its text as one text file and scanned pages as JPEGs through the normal `/api/upload`.
+- `static/pdf.js` wraps PDF.js and is loaded with `import()` on the first PDF (`documentReaders` in `app.js`). The PDF itself never reaches the server: `uploadDocument()` sends its text as one text file and scanned pages as JPEGs through the normal `/api/upload`.
 - A page with under 100 letters and digits is also drawn as an image, unless blank. This covers scans with only a page number as text.
 - Limits: 50 MB, 60,000 characters (about 20,000 tokens, resent every turn), 10 scanned pages (about 20,000 tokens). When something is cut, the user sees a `.msg.notice` and the model reads the same at the start and end of the text.
 - **One chip can hold several uploads:** `pendingAttachments` maps a chip to `{name, files}`.
-- **Pages of a scan stay together in the history:** page images carry `doc`, the PDF's name. `oldImages()` sends a scan whole or not at all, so follow-ups can send more than `maxHistoryImages`. The page name goes before each such image, so the model knows the numbers.
+- **Pages of a scan stay together in the history:** page images carry `doc`, the document's name (also for pictures from Word documents). `oldImages()` sends a scan whole or not at all, so follow-ups can send more than `maxHistoryImages`. The page name goes before each such image, so the model knows the numbers.
 - **`useWasm: false`** makes PDF.js use its JavaScript decoders, so the CSP needs no `wasm-unsafe-eval`. `intent: "print"` is needed too: drawing for the screen stops in a background tab.
 - Vendored in `static/vendor/pdfjs/` (4.7 MB): the `legacy` build of `pdfjs-dist` 6.5.438 (Apache-2.0), checked against npm's checksum; from `wasm/` only the two `*_nowasm_fallback.js` files. To update, replace the same files.
 - Tested in headless Firefox: text, JPEG, JPEG 2000, JBIG2 and CCITT scans, a mixed PDF, a form, blank, broken, protected, 68 pages of text, 12 scanned pages. On `qwen4-35B-uncensored` all answers were right, also on a follow-up about a scan, and it said which pages were missing. Not tried on phones, or in Chrome or Safari.
 - For making test PDFs: `libreoffice`, `gs`, `magick` and Python PIL are installed (PIL saves RGBA as JPEG 2000 and mode `1` as CCITT); `qpdf` is not.
 
+## Word documents
+
+Text and pictures together, by the user's choice (2026-12-31). `static/docx.js` reads them in the browser without a library (`DecompressionStream`, `DOMParser`) and returns files like `pdf.js` does. `.docx` links in `fetch_url` would need separate Go code.
+
+- **Elements are matched by local name**, because "strict" documents use other namespaces.
+- **Heading styles are recognised by name, not id:** the id is translated ("Kop1"), the name in the file is always "heading 1".
+- **List numbers aren't in the file**, so `readNumbering()` counts along as Word does, also for empty paragraphs. Contracts refer to these numbers.
+- **`AlternateContent` holds the same thing twice** (newer and older programs): only the first version with content is used.
+- Pictures are marks (`\uE000n\uE001`) in the text until it is known which are sent; then `[image 3: alt text]`, matching the name before the image. Copies are recognised by the zip's checksum and reuse the number.
+- Limits: 50 MB, 60,000 characters, 10 pictures. Pictures shown under 6 mm or under 32 pixels are dropped silently, also those in headers and footers; their text is kept.
+- Charts, SmartArt, EMF/WMF and pictures that are only linked are reported as unreadable. Chart numbers could be added as text later. Cropped pictures are sent uncropped.
+- Tested in headless Firefox with hand-made files (normal, strict, 13 pictures, too long, picture only, empty, broken, cut off, password) and LibreOffice exports; `qwen4-35B-uncensored` answered from the pictures, list numbers and comments correctly. Not tried: files saved by Word itself, phones, Chrome or Safari.
+
 ## Later ideas (discussed, not agreed)
+
+Tools suggested on 2026-12-31, best first: currency rates (ECB, no key), searching old chats, notes the model remembers, a shared shopping list. `.odt`, `.xlsx` and `.pptx` could reuse the zip code in `docx.js`.
 
 Suggested to the user: family profiles or shared lists. Open questions: do they use Home Assistant or a shared online calendar, and would people switch devices enough to want profiles? Add tools one at a time and test that the model still picks the right one.
 

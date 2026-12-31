@@ -152,9 +152,9 @@ func TestScannedPagesStayTogether(t *testing.T) {
 }
 
 // The browser refuses module scripts that are served with another type.
-func TestPDFReaderIsServed(t *testing.T) {
+func TestDocumentReadersAreServed(t *testing.T) {
 	mux := newMux()
-	for _, path := range []string{"/pdf.js", "/vendor/pdfjs/pdf.min.mjs", "/vendor/pdfjs/pdf.worker.min.mjs", "/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js"} {
+	for _, path := range []string{"/pdf.js", "/docx.js", "/vendor/pdfjs/pdf.min.mjs", "/vendor/pdfjs/pdf.worker.min.mjs", "/vendor/pdfjs/wasm/jbig2_nowasm_fallback.js"} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/javascript") {

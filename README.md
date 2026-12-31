@@ -46,9 +46,11 @@ go run .
 Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` works too. Use either this or the container, not both: they share the port and the data folder.
 
 ### Files
-Attach photos, PDFs and text files with the + button, by pasting, or by dropping them on the page. They are kept with the chat, so you can ask about them later, and are deleted with it. In long chats only the 4 newest images go to the model again; for an older one, send it again.
+Attach photos, PDFs, Word documents (.docx) and text files with the + button, by pasting, or by dropping them on the page. They are kept with the chat, so you can ask about them later, and are deleted with it. In long chats only the 4 newest images go to the model again; for an older one, send it again.
 
 Of a PDF, the model gets the text, and scanned pages as images. The PDF itself stays on your device. Up to about 60,000 characters and 10 scanned pages are used; you see a message when something was left out. PDFs with a password can't be read. The model can't open links to PDFs yet.
+
+Of a Word document, the model gets the text, with headings, list numbers, tables, footnotes and comments, and up to 10 pictures. The document itself stays on your device too. Charts, diagrams and old Windows pictures (EMF, WMF) can't be read, and you see a message when that happens. Text removed with Track Changes, hidden text, very small pictures and logos in the page header are left out without a message. The old .doc format doesn't work: save it as .docx first.
 
 ### Web search
 The model can search the web and read pages before it answers, also when you paste a link. It can only open public pages, nothing on your home network. The Search button below the message box turns this off; it is on again after every page load. Results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. Without it, chats still work, but the model can't look things up.
@@ -84,6 +86,7 @@ The ring beside the Send button (on phones: in the top bar) shows how much of th
 - [x] Dates
 - [x] Public transport
 - [x] PDF uploads
+- [x] Word document uploads
 - [ ] Reading PDFs from links
 - [x] Shows how full the model's context is
 - [x] Runs as a Docker container

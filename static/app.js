@@ -40,7 +40,7 @@ const contextTokens = new Map();
 // Bumped on every navigation so a slow response can't replace a newer choice.
 let navSeq = 0;
 // Uploaded files for the next message: chip -> {name, files: [{id, name, mime, blob}]}.
-// A PDF can take several files: its text and its scanned pages.
+// A document can take several files: its text, and its scanned pages or pictures.
 const pendingAttachments = new Map();
 // Chips of files still being uploaded. Send is off until this is empty, or the
 // message would go without them.
@@ -669,7 +669,7 @@ async function shrinkImage(file) {
   }
 }
 
-// doc is the name of the PDF that a page image comes from.
+// doc is the name of the document that an image comes from.
 async function uploadFile(file, doc) {
   const upload = isImage(file.type) ? await shrinkImage(file) : file;
   if (upload.size > maxUploadBytes) throw new Error("larger than 2 MB");
@@ -684,20 +684,25 @@ async function uploadFile(file, doc) {
   return { id, name, mime, blob: upload };
 }
 
-const isPdf = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+// Documents that are read in the browser. Each reader returns the files to upload:
+// the text, and scanned pages or pictures.
+const documentReaders = [
+  [/\.pdf$/i, "application/pdf", async (...args) => (await import("/pdf.js")).readPdf(...args)],
+  [/\.(docx|docm|dotx)$/i, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", async (...args) => (await import("/docx.js")).readDocx(...args)],
+];
+const documentReader = (file) => documentReaders.find(([name, type]) => file.type === type || name.test(file.name))?.[2];
 
-// Uploads what the model can read of a PDF: its text, and scanned pages as images.
-// Returns null when the chip was removed meanwhile.
-async function uploadPdf(file, chip) {
+// Uploads what the model can read of a document. Returns null when the chip was
+// removed meanwhile.
+async function uploadDocument(file, chip, read) {
   const cancelled = () => !uploadingChips.has(chip);
-  const { readPdf } = await import("/pdf.js");
-  const pdf = await readPdf(file, { maxPixels: maxImagePixels, maxBytes: maxUploadBytes, cancelled });
+  const doc = await read(file, { maxPixels: maxImagePixels, maxBytes: maxUploadBytes, cancelled });
   const files = [];
-  for (const part of pdf?.files || []) {
+  for (const part of doc?.files || []) {
     if (cancelled()) return null;
     files.push(await uploadFile(part, isImage(part.type) ? file.name : undefined));
   }
-  return pdf && { files, notice: pdf.notice };
+  return doc && { files, notice: doc.notice };
 }
 
 // Adds files to the next message, whether picked, pasted or dropped.
@@ -707,7 +712,8 @@ async function attachFiles(files) {
   for (const [file, chip] of queue) {
     if (!uploadingChips.has(chip)) continue; // removed while it waited
     try {
-      const { files, notice } = (isPdf(file) ? await uploadPdf(file, chip) : { files: [await uploadFile(file)] }) || {};
+      const read = documentReader(file);
+      const { files, notice } = (read ? await uploadDocument(file, chip, read) : { files: [await uploadFile(file)] }) || {};
       if (!uploadingChips.has(chip)) continue;
       finishChip(chip, { name: file.name, files });
       if (notice) appendMsg("notice", `${file.name}: ${notice}.`);

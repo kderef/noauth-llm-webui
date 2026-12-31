@@ -22,7 +22,7 @@ type storedFile struct {
 	Name string `json:"name"`
 	Mime string `json:"mime"`
 	Size int    `json:"size"`
-	Doc  string `json:"doc,omitempty"` // for an image of a scanned page: the name of its PDF
+	Doc  string `json:"doc,omitempty"` // for a scanned page or a picture in a document: the document's name
 	data []byte // set while the file is only in memory, see attachUploads
 }
 
@@ -52,8 +52,8 @@ func attachUploads(req *chatRequest) error {
 }
 
 // oldImages returns the ids of images to leave out: all but the newest
-// maxHistoryImages, not counting against images in the last user message. The pages
-// of a scanned PDF stay together: if the last page is sent, so are the others.
+// maxHistoryImages, not counting against images in the last user message. The images
+// of one document stay together: if the last is sent, so are the others.
 func oldImages(msgs []message) map[string]bool {
 	old := map[string]bool{}
 	count, last := 0, true
@@ -62,7 +62,7 @@ func oldImages(msgs []message) map[string]bool {
 		if msgs[i].Role != "user" {
 			continue
 		}
-		doc := "" // the PDF that the previous image is a page of
+		doc := "" // the document that the previous image is from
 		for j := len(msgs[i].Files) - 1; j >= 0; j-- {
 			f := msgs[i].Files[j]
 			if !isImageMime(f.Mime) {
@@ -109,7 +109,7 @@ func userContent(m message, old map[string]bool, read func(id string) ([]byte, e
 		}
 		if isImageMime(f.Mime) {
 			if f.Doc != "" {
-				addText(f.Name + ":") // so that the model knows the page numbers
+				addText(f.Name + ":") // so that the model knows the page or image number
 			}
 			parts = append(parts, map[string]any{
 				"type":      "image_url",

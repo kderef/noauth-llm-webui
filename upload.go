@@ -25,7 +25,7 @@ type uploadRequest struct {
 	Name string `json:"name"`
 	Mime string `json:"mime"`
 	Data string `json:"data"` // base64 of file contents (no data: prefix)
-	Doc  string `json:"doc"`  // name of the PDF this image is a page of, if any
+	Doc  string `json:"doc"`  // name of the document this image is from, if any
 }
 
 type uploadResponse struct {
