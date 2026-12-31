@@ -53,6 +53,22 @@ To update, repeat steps 1 and 4 with the new files, or let `./nas/deploy.sh` do 
 
 With `WAKE_MAC` in `nas/.env`, sending a message wakes the AI computer when it sleeps; opening the page doesn't. It needs Wake-on-LAN on that computer and the NAS on the same network. The page has to have reached the AI server once before, because it then shows the model list from last time.
 
+#### An address without a port
+DSM uses ports 80 and 443 itself, but can pass one name on to the app. This needs the `HTTPS_*` and `DUCKDNS_*` settings and `COMPOSE_PROFILES=https` in `nas/.env`, so that Caddy gets the certificate.
+
+1. In Control Panel > Security > Certificate, import Caddy's certificate and key once. They are in the volume `simple-llm-interface_caddy-data`, under `caddy/certificates`.
+2. In Control Panel > Login Portal > Advanced > Reverse Proxy, add two rules with your domain as the source hostname: HTTPS port 443 to `http://localhost:6969`, with timeouts of 600 seconds, and HTTP port 80 to `http://localhost:8080`.
+3. In Security > Certificate > Settings, choose the imported certificate for your domain.
+4. To pass on renewed certificates, copy `nas/renew-certificate.sh` with your domain filled in:
+
+   ```sh
+   sed "s/^domain=.*/domain=$(sed -n 's/^HTTPS_DOMAIN=//p' nas/.env)/" nas/renew-certificate.sh | wl-copy
+   ```
+
+   Then in Control Panel > Task Scheduler, create a scheduled task with a user-defined script for the user `root`, daily, and paste it there. Let it email you when the script ends abnormally.
+
+DSM itself stays reachable at the NAS's own address, on port 5000 or 5001.
+
 ### Keeping the AI computer awake
 GNOME suspends a computer after a while without keyboard or mouse, also while it is answering someone else. On the computer with the AI server, `./keepawake/install.sh` installs a small service that prevents this during answers and for 15 minutes after. It needs Go and the `API_KEY` in `.env`, but no root. An open page alone doesn't keep the computer awake, and suspending by hand still works. It only works while you are logged in to GNOME (a locked screen is fine). To remove it, see the top of the script.
 
