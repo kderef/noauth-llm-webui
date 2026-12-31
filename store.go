@@ -212,7 +212,7 @@ func (st *store) create(clientID string) (*conversation, error) {
 // appendTurn appends the user messages and the assistant reply to a conversation.
 // Titles are derived from the first user message. With mustExist, a conversation
 // deleted since the turn started is not brought back (errNoConversation).
-func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, assistantText, reasoning string, mustExist bool) error {
+func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, reply message, mustExist bool) error {
 	return st.update(clientID, convID, mustExist, func(conv *conversation) {
 		if conv.ID == "" {
 			conv.ID = convID
@@ -224,8 +224,8 @@ func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, 
 		for _, m := range userMsgs {
 			conv.Messages = append(conv.Messages, message{Role: m.Role, Content: contentToString(m.Content), LostImages: hasImage(m.Content)})
 		}
-		if text := strings.TrimSpace(assistantText); text != "" {
-			conv.Messages = append(conv.Messages, message{Role: "assistant", Content: text, Reasoning: strings.TrimSpace(reasoning)})
+		if reply = assistantMessage(reply); reply.Content != "" {
+			conv.Messages = append(conv.Messages, reply)
 		}
 
 		if conv.Title == "" {
@@ -240,15 +240,25 @@ func (st *store) appendTurn(clientID, convID, model string, userMsgs []message, 
 	})
 }
 
+// assistantMessage tidies a finished reply for storage.
+func assistantMessage(reply message) message {
+	return message{
+		Role:      "assistant",
+		Content:   strings.TrimSpace(contentToString(reply.Content)),
+		Reasoning: strings.TrimSpace(reply.Reasoning),
+		Steps:     reply.Steps,
+	}
+}
+
 // errReplyChanged reports that the reply to replace is no longer the last message.
 var errReplyChanged = errors.New("the conversation changed meanwhile")
 
 // replaceLastReply swaps the reply to user message number turn for a new one, but
 // only while it is still the last message and still reads as old: another tab may
 // have added a turn or regenerated it too. An empty new reply keeps the old one.
-func (st *store) replaceLastReply(clientID, convID, model string, turn int, old message, assistantText, reasoning string) error {
-	text := strings.TrimSpace(assistantText)
-	if text == "" {
+func (st *store) replaceLastReply(clientID, convID, model string, turn int, old, reply message) error {
+	reply = assistantMessage(reply)
+	if reply.Content == "" {
 		return nil
 	}
 	changed := false
@@ -258,7 +268,7 @@ func (st *store) replaceLastReply(clientID, convID, model string, turn int, old 
 			changed = true
 			return
 		}
-		conv.Messages[last] = message{Role: "assistant", Content: text, Reasoning: strings.TrimSpace(reasoning)}
+		conv.Messages[last] = reply
 		conv.Model = model
 		conv.UpdatedAt = time.Now()
 	})

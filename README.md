@@ -11,7 +11,7 @@ go run .
 Real environment variables take precedence over values from `.env`, so `API_KEY=... go run .` still works.
 
 ### Web search (in progress)
-Search results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. The chat does not use it yet.
+Search results come from a local [SearXNG](https://docs.searxng.org/) container, reachable only from this machine. The server can use it, but the page has no switch for it yet.
 
 ```sh
 docker compose up -d                          # start, on 127.0.0.1:8888

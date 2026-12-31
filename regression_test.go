@@ -115,7 +115,7 @@ func TestConcurrentUpdatesAreNotLost(t *testing.T) {
 	var wg sync.WaitGroup
 	for range turns {
 		wg.Go(func() {
-			if err := st.appendTurn(testClientID, testConvID, "m", []message{{Role: "user", Content: "q"}}, "a", "", false); err != nil {
+			if err := st.appendTurn(testClientID, testConvID, "m", []message{{Role: "user", Content: "q"}}, message{Content: "a"}, false); err != nil {
 				t.Error(err)
 			}
 		})

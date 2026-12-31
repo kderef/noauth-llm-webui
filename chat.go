@@ -71,6 +71,8 @@ type chatRequest struct {
 	// of adding a turn; Messages is ignored. It is that message's 1-based number,
 	// so a browser with an outdated view can't replace a reply it hasn't seen.
 	RegenerateTurn int `json:"regenerate_turn,omitempty"`
+	// WebSearch lets the model call web_search before it answers.
+	WebSearch bool `json:"web_search,omitempty"`
 }
 
 type message struct {
@@ -82,6 +84,10 @@ type message struct {
 	// LostImages marks a stored user message that was sent with images. Those are
 	// not kept, so its reply can't be regenerated faithfully.
 	LostImages bool `json:"lost_images,omitempty"`
+	// Steps are the tool calls behind an assistant reply. They live inside the reply
+	// so that a turn stays one user and one assistant message; toolMessages expands
+	// them for upstream.
+	Steps []toolStep `json:"steps,omitempty"`
 }
 
 type upstreamChunk struct {
@@ -90,6 +96,14 @@ type upstreamChunk struct {
 		Delta struct {
 			Content          string `json:"content"`
 			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
@@ -119,6 +133,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	for i := range req.Messages {
 		req.Messages[i].Reasoning = "" // storage-only fields, never forwarded
 		req.Messages[i].LostImages = false
+		req.Messages[i].Steps = nil
 	}
 
 	if err := attachUploads(&req); err != nil {
@@ -138,7 +153,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 
 	// The client sends only the newest user message(s); stored history is injected
 	// server-side so upstream always sees the full thread.
-	var history []message
+	var history []any
 	var oldReply message // the reply being regenerated
 	isNewConv := false
 	existed := false // lets the save tell "first turn" apart from "deleted mid-stream"
@@ -159,6 +174,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 				conv.Messages = conv.Messages[:last]
 			}
 			for _, m := range conv.Messages {
+				history = append(history, toolMessages(m.Steps)...)
 				history = append(history, message{Role: m.Role, Content: m.Content})
 			}
 			// A record pre-created by the "New chat" button exists but has no
@@ -171,119 +187,128 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			isNewConv = true // first turn of a fresh thread
 		}
 	}
-	upstreamMsgs := make([]message, 0, len(history)+len(req.Messages))
-	upstreamMsgs = append(upstreamMsgs, history...)
-	upstreamMsgs = append(upstreamMsgs, req.Messages...)
-
-	payload := map[string]interface{}{
-		"model":    req.Model,
-		"messages": upstreamMsgs,
-		"stream":   true,
+	var upstreamMsgs []any
+	if req.WebSearch {
+		upstreamMsgs = append(upstreamMsgs, message{Role: "system", Content: searchPrompt(time.Now())})
 	}
+	upstreamMsgs = append(upstreamMsgs, history...)
+	for _, m := range req.Messages {
+		upstreamMsgs = append(upstreamMsgs, m)
+	}
+
+	payload := map[string]any{"model": req.Model, "stream": true}
 	if req.ReasoningEffort != "" && validEfforts[req.ReasoningEffort] {
 		payload["reasoning_effort"] = req.ReasoningEffort
 	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
-		return
+	if req.WebSearch {
+		payload["tools"] = []any{searchTool, directTool}
+		payload["tool_choice"] = "required"
 	}
-
-	upstreamURL := baseURL + "/chat/completions"
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upstreamURL, bytes.NewReader(body))
-	if err != nil {
-		log.Printf("/api/chat: bad upstream request: %v", err)
-		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
-		return
-	}
-	upReq.Header.Set("Authorization", "Bearer "+apiKey)
-	upReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := http.DefaultClient.Do(upReq)
-	if err != nil {
-		log.Printf("/api/chat: upstream error: %v", err)
-		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		log.Printf("/api/chat: upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(resp.StatusCode)
-		fmt.Fprintf(w, `{"error":"upstream error %d"}`, resp.StatusCode)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	flusher := w.(http.Flusher)
-	var reply, reasoning strings.Builder // accumulated for persistence
-	finished := false                    // saw [DONE] or a finish_reason
-	streamErr := ""                      // failure to report to the browser
+	var reply, reasoning strings.Builder // accumulated over all rounds for persistence
+	var steps []toolStep
+	streamErr := "" // failure to report to the browser
+	searching := req.WebSearch
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
-			continue
+	// Each round is one model call. Without tools there is exactly one; with tools
+	// the model may ask for searches, whose results go into the next round.
+	for round := 1; ; round++ {
+		if searching && round > 1 {
+			payload["tools"] = []any{searchTool}
+			payload["tool_choice"] = "auto"
+			if round == maxToolRounds {
+				payload["tool_choice"] = "none"
+			}
 		}
-		data := strings.TrimPrefix(line, "data: ")
-		if data == "[DONE]" {
-			finished = true
-			break // the single done event is emitted after persistence, below
-		}
-
-		var chunk upstreamChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			log.Printf("/api/chat: bad chunk json: %v", err)
-			continue
-		}
-
-		if msg := upstreamErrorText(chunk.Error); msg != "" {
-			streamErr = "upstream error: " + msg
+		payload["messages"] = upstreamMsgs
+		resp, err := postChat(r.Context(), baseURL, apiKey, payload)
+		if err != nil {
+			log.Printf("/api/chat: upstream error: %v", err)
+			if round == 1 {
+				http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
+				return
+			}
+			streamErr = "upstream unreachable"
 			break
 		}
-		if len(chunk.Choices) == 0 {
-			continue
+		if resp.StatusCode != http.StatusOK {
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			log.Printf("/api/chat: upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+			if round == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(resp.StatusCode)
+				fmt.Fprintf(w, `{"error":"upstream error %d"}`, resp.StatusCode)
+				return
+			}
+			streamErr = fmt.Sprintf("upstream error %d", resp.StatusCode)
+			break
+		}
+		if round == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.WriteHeader(http.StatusOK)
 		}
 
-		delta := chunk.Choices[0].Delta
-		if delta.Content != "" {
-			reply.WriteString(delta.Content)
-		}
-		reasoning.WriteString(delta.ReasoningContent)
-		hasContent := delta.Content != "" || delta.ReasoningContent != ""
-
-		if hasContent {
-			eventData, _ := json.Marshal(map[string]string{
-				"content":   delta.Content,
-				"reasoning": delta.ReasoningContent,
-			})
-			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", eventData)
+		var roundText, roundReasoning strings.Builder
+		var calls []toolCall
+		calls, streamErr = readChatStream(resp.Body, func(content, thought string) {
+			// Text from separate rounds must not run together.
+			if content != "" && roundText.Len() == 0 && reply.Len() > 0 {
+				content = "\n\n" + content
+			}
+			if thought != "" && roundReasoning.Len() == 0 && reasoning.Len() > 0 {
+				thought = "\n\n" + thought
+			}
+			roundText.WriteString(content)
+			reply.WriteString(content)
+			roundReasoning.WriteString(thought)
+			reasoning.WriteString(thought)
+			sendEvent(w, "delta", map[string]any{"content": content, "reasoning": thought})
 			flusher.Flush()
+		})
+		resp.Body.Close()
+		if streamErr != "" || len(calls) == 0 {
+			break
+		}
+		if searching && round == 1 {
+			if calls = withoutDirect(calls); len(calls) == 0 {
+				searching = false
+				delete(payload, "tools")
+				delete(payload, "tool_choice")
+				continue
+			}
+		}
+		if !searching || round >= maxToolRounds {
+			if strings.TrimSpace(reply.String()) == "" {
+				streamErr = "the model did not write an answer"
+			}
+			break
 		}
 
-		if chunk.Choices[0].FinishReason != nil {
-			finished = true
-			break // the single done event is emitted after persistence, below
+		done := runCalls(r.Context(), round, calls, func(step toolStep, finished bool) {
+			sendEvent(w, "tool", map[string]any{"tool": map[string]any{
+				"id": step.ID, "name": step.Name, "arguments": step.Arguments,
+				"done": finished, "failed": step.Failed, "sources": step.Sources,
+			}})
+			flusher.Flush()
+		})
+		if r.Context().Err() != nil {
+			streamErr = "stopped"
+			break
 		}
-	}
-
-	if streamErr == "" && !finished {
-		// Upstream died, closed early, or the browser went away (Stop / reload).
-		if err := scanner.Err(); err != nil {
-			log.Printf("/api/chat: scanner error: %v", err)
-			streamErr = "upstream stream failed"
-		} else {
-			streamErr = "upstream closed the stream early"
+		steps = append(steps, done...)
+		msgs := toolMessages(done)
+		// Within a turn the model gets its own words and thoughts back.
+		first := msgs[0].(map[string]any)
+		if roundText.Len() > 0 {
+			first["content"] = strings.TrimSpace(roundText.String())
 		}
+		if roundReasoning.Len() > 0 {
+			first["reasoning_content"] = strings.TrimSpace(roundReasoning.String())
+		}
+		upstreamMsgs = append(upstreamMsgs, msgs...)
 	}
 	if streamErr != "" {
 		log.Printf("/api/chat: incomplete stream: %s", streamErr)
@@ -297,11 +322,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 
 		if persist {
 			var err error
+			answer := message{Content: reply.String(), Reasoning: reasoning.String(), Steps: steps}
 			if regenerate {
-				err = st.replaceLastReply(cid, convID, req.Model, req.RegenerateTurn, oldReply, reply.String(), reasoning.String())
+				err = st.replaceLastReply(cid, convID, req.Model, req.RegenerateTurn, oldReply, answer)
 			} else {
 				// Persist only the new user messages + this reply; history is already on disk.
-				err = st.appendTurn(cid, convID, req.Model, req.Messages, reply.String(), reasoning.String(), existed)
+				err = st.appendTurn(cid, convID, req.Model, req.Messages, answer, existed)
 			}
 			switch {
 			case errors.Is(err, errNoConversation):
@@ -328,6 +354,81 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		sendEvent(w, "done", map[string]any{})
 	}
 	flusher.Flush()
+}
+
+// postChat sends one streaming completion request; the caller closes the body.
+func postChat(ctx context.Context, baseURL, apiKey string, payload map[string]any) (*http.Response, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	return http.DefaultClient.Do(req)
+}
+
+// readChatStream reads one upstream reply, passing text on as it arrives. It
+// returns the tool calls the model asked for, and why the stream failed or "".
+func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (calls []toolCall, streamErr string) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	position := map[int]int{} // upstream call index -> position in calls
+
+	for scanner.Scan() {
+		data, ok := strings.CutPrefix(scanner.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		if data == "[DONE]" {
+			return calls, ""
+		}
+
+		var chunk upstreamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			log.Printf("/api/chat: bad chunk json: %v", err)
+			continue
+		}
+		if msg := upstreamErrorText(chunk.Error); msg != "" {
+			return nil, "upstream error: " + msg
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+
+		delta := chunk.Choices[0].Delta
+		if delta.Content != "" || delta.ReasoningContent != "" {
+			onDelta(delta.Content, delta.ReasoningContent)
+		}
+		for _, part := range delta.ToolCalls {
+			i, known := position[part.Index]
+			if !known {
+				i = len(calls)
+				position[part.Index] = i
+				calls = append(calls, toolCall{})
+			}
+			if part.ID != "" {
+				calls[i].ID = part.ID
+			}
+			if part.Function.Name != "" {
+				calls[i].Name = part.Function.Name
+			}
+			calls[i].Arguments += part.Function.Arguments
+		}
+		if chunk.Choices[0].FinishReason != nil {
+			return calls, ""
+		}
+	}
+
+	// Upstream died, closed early, or the browser went away (Stop / reload).
+	if err := scanner.Err(); err != nil {
+		log.Printf("/api/chat: scanner error: %v", err)
+		return nil, "upstream stream failed"
+	}
+	return nil, "upstream closed the stream early"
 }
 
 // cannotRegenerate explains why the reply to user message number turn can't be

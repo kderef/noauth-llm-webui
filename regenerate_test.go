@@ -104,11 +104,11 @@ func TestRegenerateRefusals(t *testing.T) {
 func TestReplaceLastReplyDetectsChanges(t *testing.T) {
 	st := seedChat(t, message{Content: "q2"})
 	old := storedMessages(t, st)[3]
-	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, "first", ""); err != nil {
+	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, message{Content: "first"}); err != nil {
 		t.Fatal(err)
 	}
 	// A second tab that started from the same old reply loses.
-	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, "second", ""); !errors.Is(err, errReplyChanged) {
+	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, message{Content: "second"}); !errors.Is(err, errReplyChanged) {
 		t.Errorf("err = %v, want errReplyChanged", err)
 	}
 	if msgs := storedMessages(t, st); msgs[3].Content != "first" {
@@ -117,7 +117,7 @@ func TestReplaceLastReplyDetectsChanges(t *testing.T) {
 	if err := st.delete(testClientID, testConvID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, "x", ""); !errors.Is(err, errNoConversation) {
+	if err := st.replaceLastReply(testClientID, testConvID, "m", 2, old, message{Content: "x"}); !errors.Is(err, errNoConversation) {
 		t.Errorf("deleted chat: err = %v", err)
 	}
 }

@@ -28,11 +28,22 @@ Simple LLM Interface: a ChatGPT-style web UI (no auth, LAN-only) served on `0.0.
 Decisions by the user: SearXNG through plain `docker compose` (not Podman), stdlib only preferred, no MCP and no skills, UI stays simple.
 
 - [x] SearXNG service (`docker-compose.yml`)
-- [ ] Server-side tool loop in `chat.go`, plus storage of tool steps
-- [ ] `web_search`, then `fetch_url` (must refuse private/loopback/link-local addresses when connecting, also after redirects)
+- [x] Server-side tool loop in `chat.go`, storage of tool steps, `web_search` (request field `web_search: true`; the UI does not send it yet)
+- [ ] `fetch_url` (must refuse private/loopback/link-local addresses when connecting, also after redirects)
 - [ ] UI: one search switch, collapsible tool steps, source links
 
+How it works:
+
+- **Round 1 forces a choice** (`tool_choice: "required"`) between `web_search` and `answer_directly`; the latter is internal, never stored or shown. Don't replace this with prompt wording: left free, the model skipped the search in up to 10 of 10 tries and invented detailed answers. Forced, it searched 48 of 48 times where needed.
+- At most `maxToolRounds` model calls per turn; the last has `tool_choice: "none"`.
+- **Steps are stored inside the assistant message** (`steps`), so a turn stays one user and one assistant message (regenerate counts on that). `toolMessages()` expands them for upstream.
+- **A failed search is a tool result**, not a failed turn. SearXNG answers 200 with zero results when engines block it; `unresponsive_engines` tells that apart from "nothing found".
+- SSE: `event: tool`, `{"tool": {id, name, arguments, done, failed, sources}}`, sent before and after each call.
+
 Facts, tested on `qwen4-radiance`:
+
+- **Thinking `none` can ignore results about unknown names** (6 of 12 tries with an invented company, 0 of 24 on ordinary questions); `low` used them every time. Extra prompt wording did not clearly help.
+- **Don't load-test real search engines:** a few dozen searches within minutes got DuckDuckGo and Google to block this network. Point `SEARXNG_URL` at a fake server instead.
 
 - **SearXNG:** `GET http://127.0.0.1:8888/search?q=...&format=json` → `results[]` with `title`, `url`, `content` (a snippet); about 25 results in under 1 s. JSON is off by default (403), the compose file enables it. Startup log errors about wikipedia/wikidata/openstreetmap are harmless: those engines want a `SEARXNG_CONTACT_URL`, left unset for privacy.
 - **Tool calls:** arrive as `delta.tool_calls[]` fragments grouped by `index` (id and name first, then argument pieces), several per reply possible, ending with `finish_reason: "tool_calls"`. `role: "tool"` results work, and `tool_choice: "none"` forces a text answer.
@@ -44,11 +55,12 @@ Facts, tested on `qwen4-radiance`:
 |---|---|
 | `main.go` | `newMux()` (returns `http.Handler`) builds all routes + request logging; `main()` loads `.env`, checks `API_KEY`, listens |
 | `chat.go` | `/api/models`, `/api/chat` SSE proxy: delta normalization, effort whitelist, history injection, persistence, auto-title |
+| `tools.go` | `web_search` via SearXNG, tool definitions, system prompt, running calls and formatting them for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `docker-compose.yml` | SearXNG for web search, loopback only, settings inline |
 | `static/` | embedded UI: `index.html`, `app.js`; vendored marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `tools_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 
