@@ -234,7 +234,7 @@ The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so t
 - [x] The app runs on the NAS as a Container Manager project, over HTTP (2026-12-31); chats are saved.
 - [x] Caddy runs there on 8443 with a valid certificate (2026-12-31).
 - [x] An address without a port, through DSM's reverse proxy (chosen by the user, live since 2026-12-31): 443 to `localhost:6969`, 80 to Caddy on 8080, which redirects to HTTPS. Checked from the PC: certificate, redirect, and replies streaming piece by piece.
-- [ ] `nas/renew-certificate.sh` gives DSM the certificates Caddy renews; the user pastes it into Task Scheduler as root. Tested on the PC with a stand-in for DSM (replace, refuse, restore); **not yet run on the NAS**. The copy imported by hand ends 2027-03-31.
+- [x] `nas/renew-certificate.sh` gives DSM the certificates Caddy renews; the user pastes it into Task Scheduler as root. Tested on the PC with a stand-in for DSM (replace, refuse, restore); set up on the NAS by the user, who reported that it works (2026-12-31). A real renewal hasn't happened yet: the first is due around 2027-03-01, and the current certificate ends 2027-03-31.
 - The script is pasted, not run from the shared folder, because that folder is writable by others and the script runs as root. It replaces the files in DSM's own folders (`_archive` and `ReverseProxy`), checks what port 443 serves, and restores them if that is wrong. No DSM password or undocumented API.
 - Replies carry `X-Accel-Buffering: no`, or DSM's nginx could hold them back; nginx removes that header itself, so look for it on port 6969.
 
