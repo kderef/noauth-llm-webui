@@ -98,9 +98,20 @@ async function loadModels() {
       const opt = document.createElement("option");
       opt.value = m.id;
       opt.textContent = m.id + (m.state === "cold" ? " (cold)" : "");
-      if (m.id === saved) opt.selected = true;
       modelSel.appendChild(opt);
     }
+    // Prefer the saved choice if it still exists; otherwise default to a
+    // loaded (resident) model so chat starts without a cold-load wait.
+    const options = Array.from(modelSel.options);
+    let pick = options.find((o) => o.value === saved);
+    if (!pick) {
+      const models = data.data || [];
+      pick =
+        options.find((o) => models.some((m) => m.id === o.value && m.state !== "cold")) ||
+        pick ||
+        options[0];
+    }
+    if (pick) modelSel.value = pick.value;
   } catch (e) {
     appendMsg("error", `Failed to load models: ${e.message}`);
   }
