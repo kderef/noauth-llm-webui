@@ -230,15 +230,19 @@ The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so t
 - [x] Wake-on-LAN, set up by the user and tested from a phone app on 2026-12-31. Radiance answered after waking.
 - [x] `keepawake/`: a service on the PC that blocks suspend while Radiance answers and for 15 minutes after. Built and tried; **not installed yet**: that is `./keepawake/install.sh`, only with the user's OK.
 - [ ] **Next:** wake the PC when a message is sent, not on page load. Wake packets don't leave Docker's bridge network by themselves.
-- [ ] Move over, with HTTPS: DSM uses ports 80 and 443. Same domain and port, or browsers get new client ids and lose their chats.
+- [x] The app runs on the NAS as a Container Manager project, over HTTP (2026-12-31); chats are saved.
+- [ ] HTTPS there: prepared on port 8443, because DSM has 80 and 443, and the DNS record already points to the NAS. Caddy isn't running there yet; the first `nas/deploy.sh` should start it. A new port means new client ids, so empty chat lists.
 
 Facts:
 
-- Compose 2.20.1 rejects the inline `configs` of `docker-compose.yml` (tested) and accepts `nas/docker-compose.yml`. That Synology ships about that version is an assumption.
+- Compose 2.20.1 rejects the inline `configs` of `docker-compose.yml` (tested) and accepts `nas/docker-compose.yml`. The NAS has 2.20.1 (seen 2026-12-31).
 - `nas/settings.yml` repeats the inline SearXNG settings: change both.
 - Both Dockerfiles compile on the build platform (`BUILDPLATFORM`), so no emulation is needed. Keep `RUN` out of their final stages.
 - `TZ` replaces the `/etc/localtime` mount there; the embedded `time/tzdata` makes it work on `scratch`.
-- Tested on the PC with amd64 images: search, chat, saving, time zone. **The arm64 images have never been run.**
+- Tested on the PC with amd64 images: search, chat, saving, time zone. The arm64 app image runs on the NAS (chat and saving seen by the user); the arm64 Caddy image hasn't been run yet.
+- **`nas/deploy.sh`** builds, copies and restarts over `ssh nas`. Docker there needs `sudo` with a password, so only the user can run it. Tried with stand-ins for ssh and docker; **not yet run against the NAS**.
+- `docker` isn't in the PATH of an SSH command there; it is in `/usr/local/bin`.
+- Saving first failed with "internal": the app has only group `users`, while the account may get its access to the folder through `administrators`. `data` now belongs to 1026:100 with mode 700.
 - Idle memory: app under 10 MB, Caddy 15 MB, SearXNG 100-130 MB.
 - The PC's firewall (Fedora Workstation default) already allows ports 1025-65535, and Radiance listens on all addresses, so the NAS can reach port 8000.
 - Wake-on-LAN is set in NetworkManager (`802-3-ethernet.wake-on-lan magic`), so it survives restarts. The PC uses real suspend (`deep`), from which the network card wakes it.
