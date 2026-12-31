@@ -49,7 +49,9 @@ For a NAS with a 64-bit ARM processor and Container Manager, such as the DS223, 
    sudo docker compose up -d    # older versions: docker-compose
    ```
 
-To update, repeat steps 1 and 4 with the new files, or let `./nas/deploy.sh` do it all: it tests, builds, copies and restarts over SSH, and asks for your NAS password once. It expects the NAS as `nas` in `~/.ssh/config`, an SSH key, and the folder `/volume1/docker/simple-llm-interface` with `data` in it (`NAS_HOST` and `NAS_DIR` change these). `nas/.env` replaces the one on the NAS, so change settings only on this computer. The NAS doesn't wake the other computer yet: while that sleeps, the page shows that the AI server is offline.
+To update, repeat steps 1 and 4 with the new files, or let `./nas/deploy.sh` do it all: it tests, builds, copies and restarts over SSH, and asks for your NAS password once. It expects the NAS as `nas` in `~/.ssh/config`, an SSH key, and the folder `/volume1/docker/simple-llm-interface` with `data` in it (`NAS_HOST` and `NAS_DIR` change these). `nas/.env` replaces the one on the NAS, so change settings only on this computer. 
+
+With `WAKE_MAC` in `nas/.env`, sending a message wakes the AI computer when it sleeps; opening the page doesn't. It needs Wake-on-LAN on that computer and the NAS on the same network. The page has to have reached the AI server once before, because it then shows the model list from last time.
 
 ### Keeping the AI computer awake
 GNOME suspends a computer after a while without keyboard or mouse, also while it is answering someone else. On the computer with the AI server, `./keepawake/install.sh` installs a small service that prevents this during answers and for 15 minutes after. It needs Go and the `API_KEY` in `.env`, but no root. An open page alone doesn't keep the computer awake, and suspending by hand still works. It only works while you are logged in to GNOME (a locked screen is fine). To remove it, see the top of the script.

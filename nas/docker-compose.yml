@@ -24,12 +24,35 @@ services:
       PORT: 6969
       DATA_DIR: /data
       TZ: ${TIME_ZONE:-Europe/Amsterdam} # the model is told today's date
+      WAKE_MAC: ${WAKE_MAC:-}
+      WAKE_SOCKET: /run/wake/wake.sock
     volumes:
+      - wake:/run/wake
       - type: bind
         source: ./data
         target: /data
         bind:
           create_host_path: false # Docker would create it as root, and saving would fail
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Wakes the computer with the AI server when a message is sent. On the NAS's own
+  # network, because wake packets can't leave Docker's. It listens only to the app,
+  # through a file in the shared volume.
+  wake:
+    image: simple-llm-interface:arm64
+    pull_policy: never
+    command: [wake-helper]
+    restart: unless-stopped
+    network_mode: host
+    user: "${APP_UID}:${APP_GID}"
+    environment:
+      WAKE_MAC: ${WAKE_MAC:-}
+      WAKE_SOCKET: /run/wake/wake.sock
+      TZ: ${TIME_ZONE:-Europe/Amsterdam}
+    volumes:
+      - wake:/run/wake
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -66,4 +89,9 @@ services:
     security_opt: ["no-new-privileges:true"]
 
 volumes:
+  wake: # in memory, and only for the app's user
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=${APP_UID},gid=${APP_GID},mode=0700"
   caddy-data:

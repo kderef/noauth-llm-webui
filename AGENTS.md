@@ -128,12 +128,13 @@ Facts, tested on `qwen4-radiance`:
 | `transit.go` | `get_public_transport`: finding stops, journeys, departures, notices |
 | `files.go` | files sent with messages: storing, serving, and building the message content for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
+| `wake.go` | waking the AI computer: the check before a chat, the `wake-helper` program, the saved model list |
 | `online.go` | `/api/online`: counts the browsers that have the page open |
 | `upload.go` | `/api/upload`: base64 JSON decode, 2 MB cap, in-memory store |
 | `keepawake/` | separate program for the PC with Radiance, not part of the app or its image: see NAS |
 | `docker-compose.yml`, `Dockerfile` | the app plus SearXNG (loopback only, settings inline). The image is `scratch` with one static binary; `.dockerignore` is an allow-list, so new non-Go build inputs must be added there |
 | `static/` | embedded UI: `index.html`, `app.js`, `pdf.js` (reads PDFs), `docx.js` (reads Word documents); vendored PDF.js, marked/DOMPurify/highlight.js in `static/vendor/` — no CDN at runtime. Client identity = UUID from localStorage sent as `X-Client-ID` (plain-HTTP LAN origins need a `getRandomValues` fallback; `crypto.randomUUID()` requires secure context) |
-| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `transit_test.go`, `files_test.go`, `online_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
+| `main_test.go`, `store_test.go`, `regenerate_test.go`, `timing_test.go`, `tools_test.go`, `fetch_test.go`, `calc_test.go`, `dates_test.go`, `weather_test.go`, `transit_test.go`, `files_test.go`, `online_test.go`, `wake_test.go` | handler tests via httptest + fake upstream — never open sockets to real hosts (sandbox blocks it, see quirks) |
 
 ## Upstream endpoint — VERIFIED
 
@@ -228,8 +229,8 @@ The user wants the app on their Synology DS223 (RTD1619B, arm64, 2 GB RAM), so t
 
 - [x] `nas/`: own compose file, SearXNG settings and `build.sh` (arm64 images built on the PC)
 - [x] Wake-on-LAN, set up by the user and tested from a phone app on 2026-12-31. Radiance answered after waking.
-- [x] `keepawake/`: a service on the PC that blocks suspend while Radiance answers and for 15 minutes after. Built and tried; **not installed yet**: that is `./keepawake/install.sh`, only with the user's OK.
-- [ ] **Next:** wake the PC when a message is sent, not on page load. Wake packets don't leave Docker's bridge network by themselves.
+- [x] `keepawake/`: a service on the PC that blocks suspend while Radiance answers and for 15 minutes after. Installed on 2026-12-31 (`./keepawake/install.sh`, also for updates).
+- [x] `wake.go`: sending a message wakes the PC. Tested with containers and a stand-in for the PC; **not yet on the NAS or with the real PC**, which needs `nas/deploy.sh`.
 - [x] The app runs on the NAS as a Container Manager project, over HTTP (2026-12-31); chats are saved.
 - [ ] HTTPS there: prepared on port 8443, because DSM has 80 and 443, and the DNS record already points to the NAS. Caddy isn't running there yet; the first `nas/deploy.sh` should start it. A new port means new client ids, so empty chat lists.
 
@@ -250,6 +251,15 @@ Facts:
 - **With a model loaded, suspending can fail** (seen 2026-12-31, 4 of 5 tries), depending on the free RAM: graphics memory has to be copied to RAM, but Radiance locks 12.5 GB of the 32 GB. The log says `Buffer eviction failed` and `Failed to put system to sleep`, and the PC comes straight back, which looks like being woken up. The network drops for a few seconds, so a chat then gets "upstream unreachable". The one that worked, at 18:35, had a model loaded too.
 - So Radiance unloads idle models: `defaults: {ttl: 10m, park: unload}` in its own config (`~/radiance-compose/tp1.radiance.yaml`, outside this repo, since 2026-12-31). The next question then waits about 8 s. Suspending by hand within those 10 minutes can still fail.
 - **Not tested yet:** a sleep of hours.
+
+### Waking the PC
+
+- Wake packets are broadcasts, which can't leave Docker's network. So a second container of the same image (`/app wake-helper`) runs on the NAS's own network. The app reaches it through a socket in a shared in-memory volume, so nothing extra listens on the network. The address to wake is fixed in the helper.
+- On only with `WAKE_MAC` and `WAKE_SOCKET` set. Without them everything behaves as before.
+- `ensureAwake()` runs before the first model call of a turn: a 1.5 s connection check, then a wake packet every 5 s for up to 90 s. A refused connection means the PC is awake without Radiance; it gives up after 20 s.
+- `event: waking` starts the reply before there is an upstream answer, so later failures in that turn go into the stream instead of a 502.
+- `/api/models` never wakes the PC. While it sleeps, the last list (`DATA_DIR/models.json`) is served with every model cold, or the page would hide the composer and no message could be sent.
+- A message sent in the seconds while the PC is falling asleep can still hang or fail.
 
 ### Keep-awake service
 

@@ -50,7 +50,17 @@ func handleModels(w http.ResponseWriter, r *http.Request) {
 	baseURL := envOr("API_BASE_URL", "http://localhost:8000/v1")
 	apiKey := os.Getenv("API_KEY")
 
+	if canWake() && dialServer(r.Context(), baseURL, wakeProbe) != nil {
+		if body, ok := savedModelList(); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(body)
+			return
+		}
+	}
 	status, body, err := fetchModels(r.Context(), baseURL, apiKey)
+	if err == nil && status == http.StatusOK && canWake() {
+		saveModelList(body)
+	}
 	if err != nil {
 		log.Printf("/api/models: upstream error: %v", err)
 		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
@@ -284,10 +294,29 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	}
 	streamErr := "" // failure to report to the browser
 	searching := req.WebSearch
+	streaming := false // once the reply has begun, failures can only go into it
+	startStream := func() {
+		if !streaming {
+			streaming = true
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+
+	err := ensureAwake(r.Context(), baseURL, func() {
+		startStream()
+		sendEvent(w, "waking", map[string]any{"waking": true})
+		flusher.Flush()
+	})
+	if err != nil {
+		startStream()
+		streamErr = err.Error()
+	}
 
 	// Each round is one model call. The model may ask for tools, whose results go
 	// into the next round.
-	for round := 1; ; round++ {
+	for round := 1; streamErr == ""; round++ {
 		tools, choice := []any{calcTool, dateTool}, "auto"
 		if searching {
 			tools = append(tools, searchTool, fetchTool, weatherTool, transitTool())
@@ -303,7 +332,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		resp, err := postChat(r.Context(), baseURL, apiKey, payload)
 		if err != nil {
 			log.Printf("/api/chat: upstream error: %v", err)
-			if round == 1 {
+			if !streaming {
 				http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
 				return
 			}
@@ -314,7 +343,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			log.Printf("/api/chat: upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
-			if round == 1 {
+			if !streaming {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(resp.StatusCode)
 				fmt.Fprintf(w, `{"error":"upstream error %d"}`, resp.StatusCode)
@@ -323,11 +352,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			streamErr = fmt.Sprintf("upstream error %d", resp.StatusCode)
 			break
 		}
-		if round == 1 {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("Cache-Control", "no-cache")
-			w.WriteHeader(http.StatusOK)
-		}
+		startStream()
 
 		var roundText, roundReasoning strings.Builder
 		var calls []toolCall

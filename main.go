@@ -19,6 +19,10 @@ import (
 var staticFS embed.FS
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "wake-helper" {
+		runWakeHelper() // see wake.go
+		return
+	}
 	loadDotEnv(".env")
 	if os.Getenv("API_KEY") == "" {
 		log.Fatal("API_KEY is not set; see README.md")

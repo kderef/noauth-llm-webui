@@ -1053,6 +1053,10 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
             streamError = String(delta.error);
             continue;
           }
+          if (delta.waking) {
+            loadingEl?.firstChild.replaceWith("Waking up the AI computer ");
+            continue;
+          }
           if (delta.context_tokens) {
             contextTokens.set(id, delta.context_tokens);
             showContext();
