@@ -2,7 +2,10 @@
 
 const log = document.getElementById("log");
 const modelSel = document.getElementById("model");
-const effortSel = document.getElementById("effort");
+const effortWrap = document.querySelector(".effort-wrap");
+const effortBtn = document.getElementById("effortBtn");
+const effortLabel = document.getElementById("effortLabel");
+const effortMenu = document.getElementById("effortMenu");
 const form = document.getElementById("composer");
 const input = document.getElementById("input");
 const sendBtn = document.getElementById("send");
@@ -251,7 +254,7 @@ async function sendMessage(e) {
         model: modelSel.value,
         conversation_id: convId,
         messages: [{ role: "user", content }],
-        reasoning_effort: effortSel.value || undefined,
+        reasoning_effort: effort || undefined,
         attachment_ids: attachmentIds.length ? attachmentIds : undefined,
       }),
       signal: controller.signal,
@@ -348,13 +351,45 @@ input.addEventListener("input", () => {
 
 modelSel.addEventListener("change", () => localStorage.setItem("model", modelSel.value));
 
-// Mute the effort control (icon + text) while thinking is off.
-const effortWrap = effortSel.closest(".effort-wrap");
-function updateEffortState() {
-  effortWrap.classList.toggle("effort-off", !effortSel.value);
+// Effort control: custom button + popup menu (a <select> can't host the icon).
+// "" means thinking off; the control is dimmed then.
+let effort = "low";
+
+function setEffort(value) {
+  effort = value;
+  for (const item of effortMenu.querySelectorAll("button")) {
+    item.setAttribute("aria-checked", String(item.dataset.value === value));
+    if (item.dataset.value === value) effortLabel.textContent = item.textContent;
+  }
+  effortWrap.classList.toggle("effort-off", !value);
 }
-effortSel.addEventListener("change", updateEffortState);
-updateEffortState();
+
+function closeEffortMenu() {
+  effortMenu.hidden = true;
+  effortBtn.setAttribute("aria-expanded", "false");
+}
+
+effortBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const open = effortMenu.hidden;
+  effortMenu.hidden = !open;
+  effortBtn.setAttribute("aria-expanded", String(open));
+});
+
+for (const item of effortMenu.querySelectorAll("button")) {
+  item.addEventListener("click", () => {
+    setEffort(item.dataset.value);
+    closeEffortMenu();
+  });
+}
+
+// Close on outside click or Escape.
+document.addEventListener("click", (e) => {
+  if (!effortWrap.contains(e.target)) closeEffortMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !effortMenu.hidden) closeEffortMenu();
+});
 
 // --- conversations sidebar ---
 

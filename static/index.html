@@ -65,11 +65,17 @@
   .plus-btn:hover { background: #20242b; }
   .input-wrap { flex: 1; display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
   textarea { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 12px; padding: 0.65rem 0.85rem; font-size: 16px; resize: none; min-height: 2.75rem; max-height: 10rem; line-height: 1.4; }
-  .effort-wrap { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
-  .effort-icon { color: var(--fg); flex-shrink: 0; transition: color 0.15s; }
-  .effort-off .effort-icon { color: var(--muted); }
-  .effort-off #effort { color: var(--muted); }
-  #effort { height: 2.75rem; border-radius: 12px; flex-shrink: 0; }
+  .effort-wrap { position: relative; display: flex; align-items: center; flex-shrink: 0; }
+  #effortBtn { height: 2.75rem; border-radius: 12px; padding: 0 0.75rem; display: inline-flex; align-items: center; gap: 0.4rem; color: var(--fg); transition: color 0.15s, border-color 0.15s; }
+  .effort-icon { flex-shrink: 0; }
+  .effort-caret { color: var(--muted); flex-shrink: 0; }
+  #effortMenu { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 0.3rem; display: flex; flex-direction: column; gap: 0.15rem; min-width: 8rem; z-index: 30; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); }
+  #effortMenu button { border: none; background: none; border-radius: 7px; padding: 0.4rem 0.65rem; text-align: left; font-size: 0.875rem; color: var(--fg); }
+  #effortMenu button:hover { background: var(--bg); }
+  /* selected option gets a checkmark */
+  #effortMenu button[aria-checked="true"]::after { content: "✓"; float: right; color: var(--accent); }
+  /* dim icon + label while thinking is off */
+  .effort-off #effortBtn { color: var(--muted); }
   .send-btn { width: 2.75rem; height: 2.75rem; border-radius: 12px; padding: 0; display: flex; align-items: center; justify-content: center; background: var(--accent); border-color: var(--accent); color: #fff; flex-shrink: 0; }
   .send-btn:hover { background: #3d6af0; border-color: #3d6af0; }
   .stop-btn { width: 2.75rem; height: 2.75rem; border-radius: 12px; padding: 0; display: flex; align-items: center; justify-content: center; background: #e5484d; border-color: #e5484d; color: #fff; flex-shrink: 0; }
@@ -104,8 +110,7 @@
     main { padding: 0.75rem; }
     form#composer { padding: 0.6rem 0.75rem; gap: 0.45rem; }
     .msg { max-width: 100%; }
-    #effort { display: none; }
-    .effort-icon { display: none; } /* thinking control hidden on phones to save space */
+    #effortBtn, #effortMenu { display: none !important; } /* thinking control hidden on phones to save space */
   }
 </style>
 </head>
@@ -129,13 +134,17 @@
     <textarea id="input" placeholder="Message…" rows="1"></textarea>
   </div>
   <div class="effort-wrap">
-    <svg class="effort-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg>
-    <select id="effort" title="Thinking effort">
-      <option value="">off</option>
-      <option value="low" selected>low</option>
-      <option value="high">medium</option>
-      <option value="xhigh">high</option>
-    </select>
+    <button type="button" id="effortBtn" title="Thinking effort" aria-haspopup="menu" aria-expanded="false">
+      <svg class="effort-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg>
+      <span id="effortLabel">low</span>
+      <svg class="effort-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div id="effortMenu" role="menu" hidden>
+      <button type="button" role="menuitemradio" data-value="" aria-checked="false">off</button>
+      <button type="button" role="menuitemradio" data-value="low" aria-checked="true">low</button>
+      <button type="button" role="menuitemradio" data-value="high" aria-checked="false">medium</button>
+      <button type="button" role="menuitemradio" data-value="xhigh" aria-checked="false">high</button>
+    </div>
   </div>
   <button type="submit" id="send" class="send-btn" title="Send" aria-label="Send">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
