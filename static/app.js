@@ -169,27 +169,33 @@ fileInput.addEventListener("change", async () => {
   fileInput.value = "";
 });
 
+// Three pulsing dots (the existing dot-pulse animation), reused by the
+// loading indicator and the live-reasoning summary.
+function createDots() {
+  const dots = document.createElement("span");
+  dots.className = "dots";
+  for (let i = 0; i < 3; i++) dots.appendChild(document.createElement("span"));
+  return dots;
+}
+
 // Indicator shown inside the assistant bubble while waiting for the first
 // token — cold models can take a while to spin up.
 function createLoadingIndicator() {
   const el = document.createElement("span");
   el.className = "loading-indicator";
-  el.append(document.createTextNode("Thinking "));
-  const dots = document.createElement("span");
-  dots.className = "dots";
-  for (let i = 0; i < 3; i++) dots.appendChild(document.createElement("span"));
-  el.append(dots);
+  el.append(document.createTextNode("Thinking "), createDots());
   return el;
 }
 
+// Collapsed by default: click the summary to watch the reasoning stream live.
 function createReasoningBlock() {
   const details = document.createElement("details");
   details.className = "reasoning";
   const summary = document.createElement("summary");
-  summary.textContent = "Thinking…";
+  summary.append(document.createTextNode("Thinking "), createDots());
   const p = document.createElement("p");
   details.append(summary, p);
-  return { details, p };
+  return { details, summary, p };
 }
 
 async function sendMessage(e) {
@@ -284,6 +290,10 @@ async function sendMessage(e) {
           }
           if (delta.content) {
             hideLoading();
+            // Reasoning is done — settle the summary label and drop the pulse.
+            if (reasoningBlock) {
+              reasoningBlock.summary.replaceChildren(document.createTextNode("Thought process"));
+            }
             rawText += delta.content;
             scheduleRender();
           }
@@ -305,6 +315,9 @@ async function sendMessage(e) {
     }
   } finally {
     hideLoading();
+    if (reasoningBlock) {
+      reasoningBlock.summary.replaceChildren(document.createTextNode("Thought process"));
+    }
     controller = null;
     sendBtn.hidden = false;
     stopBtn.hidden = true;

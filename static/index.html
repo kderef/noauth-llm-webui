@@ -29,16 +29,16 @@
 
   /* loading indicator shown while waiting for the first response token */
   .loading-indicator { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--muted); }
-  .loading-indicator .dots { display: inline-flex; gap: 3px; }
-  .loading-indicator .dots span { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: dot-pulse 1.2s ease-in-out infinite; }
-  .loading-indicator .dots span:nth-child(2) { animation-delay: 0.2s; }
-  .loading-indicator .dots span:nth-child(3) { animation-delay: 0.4s; }
+  .dots { display: inline-flex; gap: 3px; vertical-align: baseline; }
+  .dots span { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: dot-pulse 1.2s ease-in-out infinite; }
+  .dots span:nth-child(2) { animation-delay: 0.2s; }
+  .dots span:nth-child(3) { animation-delay: 0.4s; }
   @keyframes dot-pulse {
     0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
     40% { opacity: 1; transform: translateY(-2px); }
   }
   @media (prefers-reduced-motion: reduce) {
-    .loading-indicator .dots span { animation: none; opacity: 0.6; }
+    .dots span { animation: none; opacity: 0.6; }
   }
 
   /* markdown content */
