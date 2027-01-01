@@ -38,6 +38,7 @@ type Step struct {
 	Result    string   `json:"result"` // what the model was given
 	Sources   []source `json:"sources,omitempty"`
 	Failed    bool     `json:"failed,omitempty"`
+	Widget    *Widget  `json:"widget,omitempty"` // show_widget only
 	// DurationMS is at least 1, so 0 means a step from before this was recorded.
 	DurationMS int64 `json:"duration_ms,omitempty"`
 }
@@ -249,7 +250,7 @@ func SearchPrompt(now time.Time) string {
 
 // LastRoundNote is added to the final results, for upstream only. With just
 // tool_choice "none" the model writes a raw <tool_call> block as its answer.
-const LastRoundNote = "\n\n(Tool limit reached: no more searches, pages, weather, public transport, dates or calculations in this reply. " +
+const LastRoundNote = "\n\n(Tool limit reached: no more searches, pages, weather, public transport, dates, calculations or widgets in this reply. " +
 	"Answer the user now from the results so far, and say what you could not confirm.)"
 
 // severalNote is for tools that give one result per call. They need it because turns
@@ -314,6 +315,10 @@ func RunCalls(ctx context.Context, pages *PageReader, round int, calls []Call, r
 		var err error
 		if i >= maxCallsPerRound {
 			err = fmt.Errorf("at most %d calls at once", maxCallsPerRound)
+		} else if call.Name == WidgetToolName {
+			if step.Widget, err = parseWidget(call.Arguments); err == nil {
+				step.Result = widgetResult
+			}
 		} else {
 			step.Result, step.Sources, err = runTool(ctx, pages, call)
 		}

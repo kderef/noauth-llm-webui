@@ -327,6 +327,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 				offered, choice = append(offered, tools.DirectTool), "required"
 			}
 		}
+		if choice != "required" {
+			offered = append(offered, tools.WidgetTool)
+		}
 		if round == tools.MaxToolRounds {
 			choice = "none"
 		}
@@ -414,6 +417,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			}
 			if step.Name == tools.CalcToolName || step.Name == tools.DateToolName {
 				event["result"] = step.Result // short, unlike pages and search results
+			}
+			if step.Widget != nil {
+				event["widget"] = step.Widget
 			}
 			sendEvent(w, "tool", map[string]any{"tool": event})
 			flusher.Flush()

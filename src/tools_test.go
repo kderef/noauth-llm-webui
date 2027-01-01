@@ -88,7 +88,7 @@ func TestWebSearchLoop(t *testing.T) {
 		t.Errorf("queries = %q", got)
 	}
 	p := seen()
-	if len(p) != 2 || len(p[0]["tools"].([]any)) != 7 || len(p[1]["tools"].([]any)) != 6 || p[1]["tool_choice"] != "auto" {
+	if len(p) != 2 || len(p[0]["tools"].([]any)) != 7 || len(p[1]["tools"].([]any)) != 7 || p[1]["tool_choice"] != "auto" {
 		t.Fatalf("upstream calls = %v", p)
 	}
 	if got, want := roles(p[1]), "system user assistant user assistant user assistant tool tool"; got != want {
@@ -111,7 +111,7 @@ func TestWebSearchLoop(t *testing.T) {
 	if got, want := roles(p[2]), "user assistant user assistant user assistant tool tool assistant user"; got != want {
 		t.Errorf("next turn roles = %q, want %q", got, want)
 	}
-	if len(p[2]["tools"].([]any)) != 2 {
+	if len(p[2]["tools"].([]any)) != 3 {
 		t.Error("search tools sent with search off")
 	}
 }
@@ -182,8 +182,8 @@ func TestAnswerWithoutSearching(t *testing.T) {
 		t.Errorf("queries %q, events:\n%s", *queries, out)
 	}
 	p := seen()
-	if len(p) != 2 || len(p[1]["tools"].([]any)) != 2 || p[1]["tool_choice"] != "auto" {
-		t.Errorf("second round should only have the calculators: %v", p)
+	if len(p) != 2 || len(p[1]["tools"].([]any)) != 3 || p[1]["tool_choice"] != "auto" {
+		t.Errorf("second round should only have the calculators and the widget: %v", p)
 	}
 	if msgs := storedMessages(t, st); len(msgs) != 6 || msgs[5].Content != "Answer." || msgs[5].Steps != nil {
 		t.Errorf("stored = %+v", msgs)
@@ -201,7 +201,7 @@ func TestCalculatorInChat(t *testing.T) {
 		t.Errorf("events:\n%s", out)
 	}
 	p := seen()
-	if len(p) != 2 || len(p[0]["tools"].([]any)) != 2 || p[0]["tool_choice"] != "auto" {
+	if len(p) != 2 || len(p[0]["tools"].([]any)) != 3 || p[0]["tool_choice"] != "auto" {
 		t.Fatalf("upstream calls = %v", p)
 	}
 	if strings.Contains(roles(p[0]), "system") {
@@ -339,5 +339,43 @@ func TestPageInChat(t *testing.T) {
 	}
 	if msgs := storedMessages(t, st); !strings.HasSuffix(msgs[5].Steps[0].Result, "end") {
 		t.Error("shortening changed the stored page")
+	}
+}
+
+// A widget is offered with search off, reaches the browser checked and tidied, and
+// is stored with the reply.
+func TestWidgetInChat(t *testing.T) {
+	args := `{\"kind\":\"bars\",\"unit\":\"€\",\"items\":[{\"label\":\" Rent\",\"value\":\"950\"},{\"label\":\"Food\",\"value\":310.5}]}`
+	call := strings.NewReplacer("web_search", tools.WidgetToolName, `{\"que`, args).Replace(silentCallSSE)
+	up, seen := scriptedUpstream(t, call, answerSSE)
+	st := seedChat(t, message{Content: "q2"})
+	out := chatOnce(t, st, up, chatBody(""))
+	if !strings.Contains(out, `"widget":{"kind":"bars","unit":"€","items":[{"label":"Rent","value":"950","number":950}`) || !strings.Contains(out, "event: done") {
+		t.Errorf("events:\n%s", out)
+	}
+	if p := seen(); len(p) != 2 {
+		t.Fatalf("upstream calls = %v", p)
+	}
+	msgs := storedMessages(t, st)
+	steps := msgs[len(msgs)-1].Steps
+	if len(steps) != 1 || steps[0].Widget == nil || len(steps[0].Widget.Items) != 2 || *steps[0].Widget.Items[1].Number != 310.5 {
+		t.Fatalf("steps = %+v", steps)
+	}
+}
+
+// In the round where the model must choose between looking things up and answering,
+// a widget would be a way to answer with made-up numbers.
+func TestNoWidgetInForcedRound(t *testing.T) {
+	up, seen := scriptedUpstream(t, answerSSE)
+	st := seedChat(t, message{Content: "q2"})
+	chatOnce(t, st, up, chatBody(`,"web_search":true`))
+	p := seen()
+	if len(p) != 1 || p[0]["tool_choice"] != "required" {
+		t.Fatalf("upstream calls = %v", p)
+	}
+	for _, tool := range p[0]["tools"].([]any) {
+		if tool.(map[string]any)["function"].(map[string]any)["name"] == tools.WidgetToolName {
+			t.Error("widget offered in the forced round")
+		}
 	}
 }

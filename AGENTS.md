@@ -114,6 +114,16 @@ Facts, tested on `qwen4-radiance`:
 - Notices are sent for weeks ahead; only those that apply at the time of travel are passed on. They are third-party text.
 - Tested on `qwen4-35B-uncensored`, thinking `none` and `low`: right tool in 20 of 20 over 10 kinds of question, including sums, dates, weather, haikus and searches. With `low` it sometimes works out the date first and asks for the starting point without calling this tool.
 
+## Widgets
+
+Chosen by the user (2027-01-01): a tool, fixed kinds as JSON rather than HTML, used whenever the model thinks it fits.
+
+- [x] `show_widget` (`tools/widget.go`): kinds `stats`, `bars`, `progress`, `timeline`, `facts`; items of `label`, `value`, `note`, and `max` for progress. `parseWidget` checks and tidies them and its errors go back to the model; the result is stored as `widget` on the step and sent in the `tool` event.
+- [ ] UI: drawing widgets in `app.js`, with text only (`textContent`), never HTML, since a page can steer what the model writes.
+- [ ] Testing on the model: used where it fits, tables still used for departures and forecasts, other tools still picked.
+- Offered in every turn **except the forced first round with Search on**: there it would be a way to answer with invented numbers instead of searching. After `answer_directly` it is offered again.
+- `value` is declared as a string, in case the grammar for tool calls can't handle a type list; numbers and numeric text are both accepted.
+
 ## Code layout
 
 | Path | Role |
@@ -126,6 +136,7 @@ Facts, tested on `qwen4-radiance`:
 | `dates.go` | `date_calculator`: reading, moving and comparing dates, time zones |
 | `weather.go` | `get_weather`: finding the place, fetching and wording the forecast |
 | `transit.go` | `get_public_transport`: finding stops, journeys, departures, notices |
+| `widget.go` | `show_widget`: checking the widget the model sends |
 | `files.go` | files sent with messages: storing, serving, and building the message content for upstream |
 | `store.go` | per-client conversation JSON files (`<DATA_DIR\|data>/<client-id>/conversations/<id>.json`), atomic temp+rename writes under a mutex, `/api/conversations*` incl. create, title derivation |
 | `wake.go` | waking the AI computer: the check before a chat, the `wake-helper` program, the saved model list |
