@@ -557,7 +557,8 @@ func departures(ctx context.Context, from spot, line, modes string, when, now ti
 		at := d.Place.Departure.In(zoneOr(d.Place.Zone, now.Location()))
 		if s := at.Format("Monday 2 January"); s != day {
 			day = s
-			sb.WriteString("\n" + day + ":\n")
+			sb.WriteString("\n");sb.WriteString(day)
+			sb.WriteString(":\n")
 		}
 		stop := ""
 		if d.Place.Name != from.Name {
@@ -579,7 +580,8 @@ func departures(ctx context.Context, from spot, line, modes string, when, now ti
 		}
 		fmt.Fprintf(&sb, "\nThat line does not leave here within %s.", minutes(lineWindow))
 		if len(others) > 0 {
-			sb.WriteString(" Lines that do: " + strings.Join(others[:min(len(others), 40)], ", "))
+			sb.WriteString(" Lines that do: ")
+			sb.WriteString(strings.Join(others[:min(len(others), 40)], ", "))
 		}
 		return sb.String(), nil
 	}

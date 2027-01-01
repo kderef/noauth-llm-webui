@@ -266,7 +266,9 @@ func (f *forecast) format(p place) (string, error) {
 		parts = append(parts, fmt.Sprintf("wind %.0f from the %s", *c.Wind, compass(*c.WindFrom)))
 	}
 	parts = appendValue(parts, "gusts %.0f", c.Gusts)
-	sb.WriteString("Now: " + joinKnown(parts) + "\n\nNext hours:\n")
+	sb.WriteString("Now: ")
+	sb.WriteString(joinKnown(parts))
+	sb.WriteString("\n\nNext hours:\n")
 
 	thisHour := now.Format("2006-01-02T15") + ":00"
 	listed := 0
@@ -275,7 +277,8 @@ func (f *forecast) format(p place) (string, error) {
 			continue
 		}
 		listed++
-		sb.WriteString(t[len(t)-5:] + ": " + f.span(i, i+1) + "\n")
+		sb.WriteString(t[len(t)-5:])
+		sb.WriteString(": ");sb.WriteString(f.span(i, i+1));sb.WriteString("\n")
 	}
 
 	sb.WriteString("\nDays:\n")
@@ -300,7 +303,11 @@ func (f *forecast) format(p place) (string, error) {
 		if d < len(f.Daily.Sunrise) && d < len(f.Daily.Sunset) {
 			facts = append(facts, "sun "+clock(f.Daily.Sunrise[d])+" to "+clock(f.Daily.Sunset[d]))
 		}
-		sb.WriteString(label + ": " + joinKnown(facts) + "\n")
+		sb.WriteString(label)
+		sb.WriteString(": ")
+		sb.WriteString(joinKnown(facts))
+		sb.WriteString("\n")
+		
 		for _, part := range dayParts {
 			// Looked up by time, since a day with a clock change may not have 24 hours.
 			from, to := -1, -1
@@ -316,7 +323,11 @@ func (f *forecast) format(p place) (string, error) {
 				}
 			}
 			if from >= 0 { // else it is over
-				sb.WriteString("- " + part.name + ": " + f.span(from, to) + "\n")
+				sb.WriteString("- ")
+				sb.WriteString(part.name)
+				sb.WriteString(": ")
+				sb.WriteString(f.span(from, to))
+				sb.WriteString("\n")
 			}
 		}
 	}

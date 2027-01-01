@@ -368,7 +368,7 @@ func TestConversationIDValidation(t *testing.T) {
 	mux := newMux() // no API_BASE_URL needed: all cases must fail before any network call
 
 	// Path-traversal conversation id is rejected, not written to disk.
-	body := fmt.Sprintf(`{"model":"m1","conversation_id":"../../evil","messages":[{"role":"user","content":"hi"}]}`)
+	body := `{"model":"m1","conversation_id":"../../evil","messages":[{"role":"user","content":"hi"}]}`
 	if w := doChat(t, mux, body, testClientID); w.Code != http.StatusBadRequest {
 		t.Errorf("traversal conversation_id: status = %d, want 400", w.Code)
 	}
