@@ -119,7 +119,8 @@ Facts, tested on `qwen4-radiance`:
 Chosen by the user (2027-01-01): a tool, fixed kinds as JSON rather than HTML, used whenever the model thinks it fits.
 
 - [x] `show_widget` (`tools/widget.go`): kinds `stats`, `bars`, `progress`, `timeline`, `facts`; items of `label`, `value`, `note`, and `max` for progress. `parseWidget` checks and tidies them and its errors go back to the model; the result is stored as `widget` on the step and sent in the `tool` event.
-- [ ] UI: drawing widgets in `app.js`, with text only (`textContent`), never HTML, since a page can steer what the model writes.
+- [x] UI: `createWidget()` in `app.js` draws them with `textContent` only, never HTML, since a page can steer what the model writes. They go between the search block and the text, live and stored, and widget steps are left out of the search block (`isWidgetStep`), so they need no `toolLabels` entry. Bars use `--cold`, as amber is kept for warm things.
+- Checked in headless Firefox at 1280 and 390 pixels wide with a fake upstream that sends all five kinds: same result live and after a reload, and HTML in a label shows as text.
 - [ ] Testing on the model: used where it fits, tables still used for departures and forecasts, other tools still picked.
 - Offered in every turn **except the forced first round with Search on**: there it would be a way to answer with invented numbers instead of searching. After `answer_directly` it is offered again.
 - `value` is declared as a string, in case the grammar for tool calls can't handle a type list; numbers and numeric text are both accepted.

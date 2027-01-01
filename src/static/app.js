@@ -421,6 +421,99 @@ const toolLabels = {
   get_public_transport: { arg: "to", running: "Checking public transport", done: "Checked public transport", failed: "no public transport found" },
 };
 
+// Widgets the model drew with show_widget. Their text is a page's to steer, so it
+// only ever goes in through textContent. They are not listed in the search block.
+const isWidgetStep = (step) => step.name === "show_widget";
+
+const widgetNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+// "€ 950", "12 km", "35%". The server has checked that number is a number.
+function withUnit(number, unit) {
+  const text = widgetNumber.format(number);
+  if (!unit) return text;
+  if (/^[€$£¥₹]$/.test(unit)) return `${number < 0 ? "-" : ""}${unit} ${widgetNumber.format(Math.abs(number))}`;
+  return unit === "%" ? `${text}%` : `${text} ${unit}`;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function createWidget(widget) {
+  const box = el("figure", `widget widget-${widget.kind}`);
+  if (widget.title) box.append(el("figcaption", "widget-title", widget.title));
+  const items = widget.items || [];
+  const body = el("div", "widget-body");
+  if (widget.kind === "stats") {
+    for (const item of items) {
+      const card = el("div", "stat");
+      card.append(el("div", "stat-value", item.value || "–"), el("div", "stat-label", item.label));
+      if (item.note) card.append(el("div", "widget-note", item.note));
+      body.append(card);
+    }
+  } else if (widget.kind === "bars") {
+    const largest = Math.max(...items.map((i) => Math.abs(i.number))) || 1;
+    for (const item of items) {
+      const track = el("div", "bar-track");
+      const fill = el("div", item.number < 0 ? "bar-fill negative" : "bar-fill");
+      fill.style.width = `${(Math.abs(item.number) / largest) * 100}%`;
+      track.append(fill);
+      const label = el("div", "bar-label", item.label);
+      if (item.note) label.append(el("div", "widget-note", item.note));
+      body.append(label, track, el("div", "bar-value", withUnit(item.number, widget.unit)));
+    }
+  } else if (widget.kind === "progress") {
+    for (const item of items) {
+      const share = Math.max(0, Math.min(1, item.number / item.max)); // the bar; the text may say 120%
+      const row = el("div", "progress");
+      const head = el("div", "progress-head");
+      const amount = item.max === 100 && (!widget.unit || widget.unit === "%")
+        ? withUnit(item.number, "%")
+        : `${withUnit(item.number, widget.unit)} / ${withUnit(item.max, widget.unit)} · ${Math.round((item.number / item.max) * 100)}%`;
+      head.append(el("span", "", item.label), el("span", "progress-amount", amount));
+      const track = el("div", "bar-track");
+      const fill = el("div", "bar-fill");
+      fill.style.width = `${share * 100}%`;
+      track.append(fill);
+      row.append(head, track);
+      if (item.note) row.append(el("div", "widget-note", item.note));
+      body.append(row);
+    }
+  } else if (widget.kind === "timeline") {
+    const list = el("ol", "timeline");
+    for (const item of items) {
+      const li = el("li");
+      li.append(el("div", "timeline-when", item.label));
+      if (item.value) li.append(el("div", "timeline-what", item.value));
+      if (item.note) li.append(el("div", "widget-note", item.note));
+      list.append(li);
+    }
+    body.append(list);
+  } else { // facts
+    const list = el("dl", "facts");
+    for (const item of items) {
+      const value = el("dd", "", item.value);
+      if (item.note) value.append(el("div", "widget-note", item.note));
+      list.append(el("dt", "", item.label), value);
+    }
+    body.append(list);
+  }
+  box.append(body);
+  return box;
+}
+
+// The widgets of one reply, in the order they were drawn.
+function createWidgetList() {
+  const details = el("div", "widgets"); // named like the other blocks for attachBlocks()
+  const add = (step) => {
+    if (step.widget && !step.failed) details.append(createWidget(step.widget));
+  };
+  return { details, add };
+}
+
 // Collapsed block listing a reply's tool calls and the pages they found. Used
 // for stored steps and, through update(), for tool events of a live reply.
 function createSearchBlock() {
@@ -615,9 +708,16 @@ function appendMsg(role, text, { reasoning, reasoningTime, steps, files, ...acti
     // innerHTML would clobber children added before it.
     div.innerHTML = renderMarkdown(text);
     decorateCodeBlocks(div);
-    if (steps?.length) {
+    const widgets = steps?.filter(isWidgetStep) || [];
+    if (widgets.length) {
+      const list = createWidgetList();
+      widgets.forEach(list.add);
+      div.prepend(list.details);
+    }
+    const looked = steps?.filter((s) => !isWidgetStep(s)) || [];
+    if (looked.length) {
       const search = createSearchBlock();
-      for (const step of steps) search.update({ ...step, done: true }, false);
+      for (const step of looked) search.update({ ...step, done: true }, false);
       div.prepend(search.details);
     }
     if (reasoning) div.prepend(createStoredReasoningBlock(reasoning, reasoningTime));
@@ -942,6 +1042,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   };
   let reasoningBlock = null;
   let searchBlock = null;
+  let widgetList = null;
   let activity = null; // what the dots show: "reasoning", "search", or null
   let activitySince = 0;
   let thinkingTime = 0; // ms, without the thinking going on now
@@ -968,7 +1069,7 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
   // Rewrites the bubble's content; innerHTML clobbers children, so the
   // blocks above it (live DOM nodes) must be re-attached after every render.
   const attachBlocks = () => {
-    assistantDiv.prepend(...[reasoningBlock, searchBlock].filter(Boolean).map((b) => b.details));
+    assistantDiv.prepend(...[reasoningBlock, searchBlock, widgetList].filter(Boolean).map((b) => b.details));
   };
   // With web search the model can alternate between thinking and searching.
   const setActivity = (now) => {
@@ -1064,6 +1165,17 @@ async function streamReply(id, { content = "", attachments = [], regenerateTurn 
           }
           if (delta.warning) {
             warning = String(delta.warning);
+            continue;
+          }
+          if (delta.tool && isWidgetStep(delta.tool)) {
+            if (delta.tool.done && delta.tool.widget) {
+              keepingScroll(() => {
+                hideLoading();
+                widgetList ??= createWidgetList();
+                widgetList.add(delta.tool);
+                attachBlocks();
+              });
+            }
             continue;
           }
           if (delta.tool) {

@@ -130,6 +130,32 @@
   .msg img { max-width: 100%; border-radius: 8px; }
   .msg hr { border: none; border-top: 1px solid var(--line); margin: 1.5rem 0; }
   .msg blockquote { border-left: 2px solid var(--line); margin: 0.75rem 0; padding-left: 1rem; color: var(--muted); }
+  /* Widgets from show_widget. Amber stays for "warm" things, so bars are cold blue. */
+  .widgets { display: grid; gap: 0.75rem; margin-bottom: 0.75rem; }
+  .widget { margin: 0; padding: 0.85rem 1rem; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+  .widget-title { font-weight: 600; margin-bottom: 0.6rem; }
+  .widget-note { color: var(--muted); font-size: 0.85em; }
+  .widget-stats .widget-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: 0.6rem; }
+  .stat { padding: 0.55rem 0.7rem; background: var(--bg); border-radius: 8px; min-width: 0; overflow-wrap: anywhere; }
+  .stat-value { font-size: 1.45em; font-weight: 600; line-height: 1.2; }
+  .stat-label { color: var(--muted); font-size: 0.9em; }
+  .widget-bars .widget-body { display: grid; grid-template-columns: minmax(0, max-content) minmax(4rem, 1fr) max-content; gap: 0.45rem 0.75rem; align-items: center; }
+  .bar-label { overflow-wrap: anywhere; max-width: 14rem; }
+  .bar-value { font-variant-numeric: tabular-nums; text-align: right; }
+  .bar-track { height: 0.6rem; background: var(--bg); border-radius: 99px; overflow: hidden; }
+  .bar-fill { height: 100%; min-width: 2px; background: var(--cold); border-radius: 99px; }
+  .bar-fill.negative { background: var(--danger); }
+  .widget-progress .widget-body { display: grid; gap: 0.7rem; }
+  .progress-head { display: flex; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.3rem; overflow-wrap: anywhere; }
+  .progress-amount { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .msg .timeline { list-style: none; margin: 0; padding: 0; }
+  .msg .timeline li { margin-top: 0; position: relative; padding: 0 0 0.7rem 1.2rem; border-left: 2px solid var(--line); margin-left: 0.3rem; }
+  .msg .timeline li:last-child { border-left-color: transparent; padding-bottom: 0; }
+  .msg .timeline li::before { content: ""; position: absolute; left: -0.4rem; top: 0.35rem; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--cold); }
+  .timeline-when { font-weight: 600; }
+  .facts { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 0.35rem 1rem; margin: 0; }
+  .facts dt { color: var(--muted); overflow-wrap: anywhere; }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
   .msg table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0.75rem 0; overflow-wrap: normal; }
   .msg th, .msg td { border-bottom: 1px solid var(--line); padding: 0.4rem 1.25rem 0.4rem 0; text-align: left; }
   .msg th { font-weight: 600; }
