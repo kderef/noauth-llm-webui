@@ -19,7 +19,7 @@ const (
 	maxWidgetItems = 20
 	maxTitleRunes  = 100
 	maxLabelRunes  = 80
-	maxValueRunes  = 40
+	maxValueRunes  = 80
 	maxNoteRunes   = 160
 	maxUnitRunes   = 20
 )
@@ -63,7 +63,7 @@ var WidgetTool = map[string]any{
 			"properties": map[string]any{
 				"kind":  map[string]any{"type": "string", "enum": []string{"stats", "bars", "progress", "timeline", "facts"}},
 				"title": map[string]any{"type": "string", "description": "Short heading, in the user's language"},
-				"unit":  map[string]any{"type": "string", "description": "Unit of all numbers for bars and progress, for example €, km or %"},
+				"unit":  map[string]any{"type": "string", "description": "bars and progress only: unit of all their numbers, for example €, km or %"},
 				"items": map[string]any{
 					"type":        "array",
 					"description": fmt.Sprintf("1 to %d entries", maxWidgetItems),
@@ -71,7 +71,7 @@ var WidgetTool = map[string]any{
 						"type": "object",
 						"properties": map[string]any{
 							"label": map[string]any{"type": "string", "description": "Name of the figure; for timeline the date or time"},
-							"value": map[string]any{"type": "string", "description": "The figure or text. For bars and progress a plain number, like 1250.5"},
+							"value": map[string]any{"type": "string", "description": "The figure or text (at most 80 characters), with its unit, like 330 m. For bars and progress a plain number, like 1250.5"},
 							"max":   map[string]any{"type": "number", "description": "progress only: the goal or whole. Left out: 100"},
 							"note":  map[string]any{"type": "string", "description": "Optional short explanation; for timeline what happened"},
 						},
@@ -85,7 +85,8 @@ var WidgetTool = map[string]any{
 }
 
 // widgetResult is what the model is told after a widget is shown.
-const widgetResult = "The widget is now shown to the user, above your answer."
+const widgetResult = "The widget is now shown to the user, above your answer. Don't repeat its data as a table or list: " +
+	"answer in a few sentences, adding only what the widget doesn't show."
 
 // parseWidget checks the model's arguments. Its errors go back to the model, so
 // they say how to do it right.

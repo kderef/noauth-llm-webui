@@ -121,7 +121,11 @@ Chosen by the user (2027-01-01): a tool, fixed kinds as JSON rather than HTML, u
 - [x] `show_widget` (`tools/widget.go`): kinds `stats`, `bars`, `progress`, `timeline`, `facts`; items of `label`, `value`, `note`, and `max` for progress. `parseWidget` checks and tidies them and its errors go back to the model; the result is stored as `widget` on the step and sent in the `tool` event.
 - [x] UI: `createWidget()` in `app.js` draws them with `textContent` only, never HTML, since a page can steer what the model writes. They go between the search block and the text, live and stored, and widget steps are left out of the search block (`isWidgetStep`), so they need no `toolLabels` entry. Bars use `--cold`, as amber is kept for warm things.
 - Checked in headless Firefox at 1280 and 390 pixels wide with a fake upstream that sends all five kinds: same result live and after a reload, and HTML in a label shows as text.
-- [ ] Testing on the model: used where it fits, tables still used for departures and forecasts, other tools still picked.
+- [x] Tested on `qwen4-35B-uncensored`, thinking `none` and `low`, Search on and off, 104 turns:
+  - With the final wording, a widget in 26 of 28 turns that suit one (budget, savings, Apollo timeline, Eiffel Tower, city sizes). The kinds were always the fitting ones. None in 28 of 28 haikus, code, single facts and sums. Departures (4 of 4) and searches (4 of 4) stayed tables or text; one of 4 forecasts added bars to its table.
+  - **The tool result says not to repeat the widget as a table or list.** Before that, the model without thinking did so in about a third of the turns; after it, 3 of 26.
+  - Facts values need room: at 40 characters a third of the Eiffel Tower cards failed, so the limit is 80. Over-long text is fixed by the model itself on the retry.
+  - Seen, not caused by widgets: a budget question can make 10 or more `calculate` calls, one per percentage, and hit `maxCallsPerRound`; a widget then sometimes doesn't fit in the rounds left. Once a haiku with Search on called `get_weather` in the forced round.
 - Offered in every turn **except the forced first round with Search on**: there it would be a way to answer with invented numbers instead of searching. After `answer_directly` it is offered again.
 - `value` is declared as a string, in case the grammar for tool calls can't handle a type list; numbers and numeric text are both accepted.
 
