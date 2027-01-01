@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"fmt"
@@ -48,9 +48,9 @@ func fakeTransit(t *testing.T, places map[string]string, answer string) *[]url.V
 		}
 	}))
 	t.Cleanup(srv.Close)
-	old := transitURL
-	transitURL = srv.URL
-	t.Cleanup(func() { transitURL = old })
+	old := TransitURL
+	TransitURL = srv.URL
+	t.Cleanup(func() { TransitURL = old })
 	return &asked
 }
 
@@ -187,7 +187,7 @@ func TestTransitHome(t *testing.T) {
 func TestTransitToolKnowsHome(t *testing.T) {
 	for home, want := range map[string]string{"": "leave from: unknown", "Domplein 1": "leave from: home"} {
 		t.Setenv("TRANSIT_HOME", home)
-		if got := fmt.Sprint(transitTool()); !strings.Contains(got, want) || strings.Contains(got, "Domplein") {
+		if got := fmt.Sprint(TransitTool()); !strings.Contains(got, want) || strings.Contains(got, "Domplein") {
 			t.Errorf("home %q: %s", home, got)
 		}
 	}
@@ -235,8 +235,8 @@ func TestTransitBetterJourney(t *testing.T) {
 }
 
 func TestTransitRetries(t *testing.T) {
-	oldURL, oldWait := transitURL, transitRetryWait
-	t.Cleanup(func() { transitURL, transitRetryWait = oldURL, oldWait })
+	oldURL, oldWait := TransitURL, transitRetryWait
+	t.Cleanup(func() { TransitURL, transitRetryWait = oldURL, oldWait })
 	transitRetryWait = 0
 	for status, want := range map[int]int{503: 2, 429: 1} {
 		calls := 0
@@ -244,25 +244,11 @@ func TestTransitRetries(t *testing.T) {
 			calls++
 			w.WriteHeader(status)
 		}))
-		transitURL = srv.URL
+		TransitURL = srv.URL
 		_, err := findSpot(t.Context(), "Utrecht")
 		srv.Close()
 		if err == nil || calls != want {
 			t.Errorf("status %d: %d calls, err %v", status, calls, err)
 		}
-	}
-}
-
-func TestTransitInChat(t *testing.T) {
-	fakeTransit(t, map[string]string{"Utrecht": stationJSON, "Domplein": addressJSON}, `{"itineraries":[`+trainJSON+`]}`)
-	call := strings.NewReplacer("web_search", transitToolName, `{\"que`, `{\"from\":\"Domplein\",\"to\":\"Utrecht\"}`).Replace(silentCallSSE)
-	up, seen := scriptedUpstream(t, call, answerSSE)
-	st := seedChat(t, message{Content: "q2"})
-	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
-	if !strings.Contains(out, "transitous.org") || !strings.Contains(out, "event: done") {
-		t.Errorf("events:\n%s", out)
-	}
-	if p := seen(); len(p) != 2 || !strings.Contains(fmt.Sprint(p[1]["messages"]), "IC30") {
-		t.Errorf("upstream calls = %v", p)
 	}
 }

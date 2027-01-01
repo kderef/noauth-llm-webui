@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"fmt"
@@ -39,9 +39,9 @@ func fakeWeather(t *testing.T, places map[string]string) *[]string {
 			list(times), list(temps), list(rain), list(codes), list(chance))
 	}))
 	t.Cleanup(srv.Close)
-	oldGeo, oldForecast := geocodeURL, forecastURL
-	geocodeURL, forecastURL = srv.URL+"/geo", srv.URL+"/forecast"
-	t.Cleanup(func() { geocodeURL, forecastURL = oldGeo, oldForecast })
+	oldGeo, oldForecast := GeocodeURL, ForecastURL
+	GeocodeURL, ForecastURL = srv.URL+"/geo", srv.URL+"/forecast"
+	t.Cleanup(func() { GeocodeURL, ForecastURL = oldGeo, oldForecast })
 	return &asked
 }
 
@@ -105,8 +105,8 @@ func TestWeatherText(t *testing.T) {
 }
 
 func TestWeatherRetries(t *testing.T) {
-	oldURL, oldWait := geocodeURL, weatherRetryWait
-	t.Cleanup(func() { geocodeURL, weatherRetryWait = oldURL, oldWait })
+	oldURL, oldWait := GeocodeURL, weatherRetryWait
+	t.Cleanup(func() { GeocodeURL, weatherRetryWait = oldURL, oldWait })
 	weatherRetryWait = 0
 	for status, want := range map[int]int{503: 2, 400: 1} {
 		calls := 0
@@ -114,25 +114,11 @@ func TestWeatherRetries(t *testing.T) {
 			calls++
 			w.WriteHeader(status)
 		}))
-		geocodeURL = srv.URL
+		GeocodeURL = srv.URL
 		_, _, err := weather(t.Context(), "Den Haag", "")
 		srv.Close()
 		if err == nil || calls != want {
 			t.Errorf("status %d: %d calls, err %v", status, calls, err)
 		}
-	}
-}
-
-func TestWeatherInChat(t *testing.T) {
-	fakeWeather(t, map[string]string{"nl": hagueNL})
-	call := strings.NewReplacer("web_search", weatherToolName, `{\"que`, `{\"place\":\"Den Haag\"}`).Replace(silentCallSSE)
-	up, seen := scriptedUpstream(t, call, answerSSE)
-	st := seedChat(t, message{Content: "q2"})
-	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
-	if !strings.Contains(out, "open-meteo.com") || !strings.Contains(out, "event: done") {
-		t.Errorf("events:\n%s", out)
-	}
-	if p := seen(); len(p) != 2 || !strings.Contains(fmt.Sprint(p[1]["messages"]), "Zuid-Holland") {
-		t.Errorf("upstream calls = %v", p)
 	}
 }

@@ -1,8 +1,9 @@
-package main
+package tools
 
 import (
 	"html"
 	"regexp"
+	"simple-llm-interface/util"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -113,7 +114,7 @@ func scanHTML(doc string, skipMenus bool) (title, text, main string) {
 			stop := indexFrom(lower, "</title", i)
 			if title == "" {
 				title = strings.TrimSpace(collapseSpaces(html.UnescapeString(doc[i:stop])))
-				title = truncateRunes(title, 200)
+				title = util.TruncateRunes(title, 200)
 			}
 			i = after(lower, ">", stop)
 			continue

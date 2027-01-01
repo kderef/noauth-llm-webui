@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"simple-llm-interface/util"
 	"strings"
 	"syscall"
 	"time"
@@ -220,7 +221,7 @@ func broadcastAddr(n *net.IPNet) net.IP {
 // a message can be sent, which wakes it.
 
 func modelListFile() string {
-	return filepath.Join(envOr("DATA_DIR", "./data"), "models.json")
+	return filepath.Join(util.EnvOr("DATA_DIR", "./data"), "models.json")
 }
 
 func saveModelList(body []byte) {

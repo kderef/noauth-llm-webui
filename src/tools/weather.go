@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"simple-llm-interface/util"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +26,8 @@ const (
 var (
 	weatherRetryWait = time.Second
 
-	geocodeURL  = "https://geocoding-api.open-meteo.com/v1/search"
-	forecastURL = "https://api.open-meteo.com/v1/forecast"
+	GeocodeURL  = "https://geocoding-api.open-meteo.com/v1/search"
+	ForecastURL = "https://api.open-meteo.com/v1/forecast"
 )
 
 // Its licence asks for a link.
@@ -68,7 +69,7 @@ func (p place) in(area string) bool {
 }
 
 // homePlace is where the weather is wanted when the user names no place.
-func homePlace() string { return strings.TrimSpace(envOr("WEATHER_HOME", "")) }
+func homePlace() string { return strings.TrimSpace(util.EnvOr("WEATHER_HOME", "")) }
 
 // weather returns the current weather and forecast as text for the model.
 func weather(ctx context.Context, name, country string) (string, []source, error) {
@@ -86,7 +87,7 @@ func weather(ctx context.Context, name, country string) (string, []source, error
 		return "", nil, err
 	}
 	var f forecast
-	err = getWeatherJSON(ctx, forecastURL, url.Values{
+	err = getWeatherJSON(ctx, ForecastURL, url.Values{
 		"latitude":      {strconv.FormatFloat(p.Latitude, 'f', -1, 64)},
 		"longitude":     {strconv.FormatFloat(p.Longitude, 'f', -1, 64)},
 		"timezone":      {"auto"},
@@ -126,7 +127,7 @@ func findPlace(ctx context.Context, name, country string) (place, error) {
 		var data struct {
 			Results []place `json:"results"`
 		}
-		if err := getWeatherJSON(ctx, geocodeURL, q, &data); err != nil {
+		if err := getWeatherJSON(ctx, GeocodeURL, q, &data); err != nil {
 			return place{}, err
 		}
 		for _, p := range data.Results {
@@ -278,7 +279,9 @@ func (f *forecast) format(p place) (string, error) {
 		}
 		listed++
 		sb.WriteString(t[len(t)-5:])
-		sb.WriteString(": ");sb.WriteString(f.span(i, i+1));sb.WriteString("\n")
+		sb.WriteString(": ")
+		sb.WriteString(f.span(i, i+1))
+		sb.WriteString("\n")
 	}
 
 	sb.WriteString("\nDays:\n")
@@ -307,7 +310,7 @@ func (f *forecast) format(p place) (string, error) {
 		sb.WriteString(": ")
 		sb.WriteString(joinKnown(facts))
 		sb.WriteString("\n")
-		
+
 		for _, part := range dayParts {
 			// Looked up by time, since a day with a clock change may not have 24 hours.
 			from, to := -1, -1

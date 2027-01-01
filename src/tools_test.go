@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"simple-llm-interface/tools"
 	"strings"
 	"sync"
 	"testing"
@@ -135,13 +137,13 @@ func TestSearchLoopIsBounded(t *testing.T) {
 	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
 
 	p := seen()
-	if len(p) != maxToolRounds || p[maxToolRounds-1]["tool_choice"] != "none" || p[0]["tool_choice"] != "required" {
+	if len(p) != tools.MaxToolRounds || p[tools.MaxToolRounds-1]["tool_choice"] != "none" || p[0]["tool_choice"] != "required" {
 		t.Errorf("got %d rounds, last tool_choice %v", len(p), p[len(p)-1]["tool_choice"])
 	}
 	for i, payload := range p {
 		msgs := payload["messages"].([]any)
 		text, _ := msgs[len(msgs)-1].(map[string]any)["content"].(string)
-		if got, want := strings.HasSuffix(text, lastRoundNote), i == maxToolRounds-1; got != want {
+		if got, want := strings.HasSuffix(text, tools.LastRoundNote), i == tools.MaxToolRounds-1; got != want {
 			t.Errorf("round %d: limit note = %v, want %v", i+1, got, want)
 		}
 	}
@@ -172,7 +174,7 @@ func TestRegenerateReplacesSteps(t *testing.T) {
 
 func TestAnswerWithoutSearching(t *testing.T) {
 	queries := fakeSearch(t, 200, searchJSON)
-	direct := strings.NewReplacer("web_search", directToolName, `{\"que`, "{}").Replace(silentCallSSE)
+	direct := strings.NewReplacer("web_search", "answer_directly", `{\"que`, "{}").Replace(silentCallSSE)
 	up, seen := scriptedUpstream(t, direct, answerSSE)
 	st := seedChat(t, message{Content: "q2"})
 	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
@@ -188,31 +190,154 @@ func TestAnswerWithoutSearching(t *testing.T) {
 	}
 }
 
-func TestBlockedSearchIsNotNoResults(t *testing.T) {
-	fakeSearch(t, 200, `{"results":[],"unresponsive_engines":[["duckduckgo","access denied"]]}`)
-	_, _, err := runTool(t.Context(), &pageReader{}, toolCall{Name: "web_search", Arguments: `{"query":"x"}`})
-	if err == nil || !strings.Contains(err.Error(), "not answering") {
-		t.Errorf("err = %v", err)
+// The calculator is offered without web search too, and its result is stored and
+// sent to the browser.
+func TestCalculatorInChat(t *testing.T) {
+	call := strings.NewReplacer("web_search", tools.CalcToolName, `{\"que`, `{\"expression\":\"6*7\"}`).Replace(silentCallSSE)
+	up, seen := scriptedUpstream(t, call, answerSSE)
+	st := seedChat(t, message{Content: "q2"})
+	out := chatOnce(t, st, up, chatBody(""))
+	if !strings.Contains(out, `"result":"42"`) || !strings.Contains(out, "event: done") {
+		t.Errorf("events:\n%s", out)
 	}
-	fakeSearch(t, 200, `{"results":[],"unresponsive_engines":[]}`)
-	if result, _, err := runTool(t.Context(), &pageReader{}, toolCall{Name: "web_search", Arguments: `{"query":"x"}`}); err != nil || !strings.HasPrefix(result, "No results") {
-		t.Errorf("result = %q, err = %v", result, err)
+	p := seen()
+	if len(p) != 2 || len(p[0]["tools"].([]any)) != 2 || p[0]["tool_choice"] != "auto" {
+		t.Fatalf("upstream calls = %v", p)
+	}
+	if strings.Contains(roles(p[0]), "system") {
+		t.Error("search prompt sent with search off")
+	}
+	msgs := storedMessages(t, st)
+	steps := msgs[len(msgs)-1].Steps
+	if len(steps) != 1 || steps[0].Result != "42" {
+		t.Fatalf("steps = %+v", steps)
 	}
 }
 
-func TestLayoutNotes(t *testing.T) {
-	content := func(s toolStep) string {
-		return toolMessages([]toolStep{s})[1].(map[string]any)["content"].(string)
+// Dates work with search off, and the result reaches the browser and the chat.
+func TestDatesInChat(t *testing.T) {
+	call := strings.NewReplacer("web_search", tools.DateToolName, `{\"que`, `{\"date\":\"2027-03-14\"}`).Replace(silentCallSSE)
+	up, seen := scriptedUpstream(t, call, answerSSE)
+	st := seedChat(t, message{Content: "q2"})
+	out := chatOnce(t, st, up, chatBody(""))
+	if !strings.Contains(out, `"result":"Sunday, 14 March 2027`) || !strings.Contains(out, "event: done") {
+		t.Errorf("events:\n%s", out)
 	}
-	for _, name := range []string{transitToolName, weatherToolName, calcToolName, dateToolName} {
-		if got := content(toolStep{Name: name, Result: "rows"}); !strings.HasPrefix(got, "rows\n") || !strings.Contains(got, "markdown table") {
-			t.Errorf("%s: %q", name, got)
+	if p := seen(); len(p) != 2 || strings.Contains(roles(p[0]), "system") {
+		t.Errorf("upstream calls = %v", p)
+	}
+	msgs := storedMessages(t, st)
+	steps := msgs[len(msgs)-1].Steps
+	if len(steps) != 1 || steps[0].Failed {
+		t.Fatalf("steps = %+v", steps)
+	}
+}
+
+// redirect points a service address in the tools package at a stand-in.
+func redirect(t *testing.T, address *string, handler http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	old := *address
+	*address = srv.URL
+	t.Cleanup(func() { *address = old })
+}
+
+func TestWeatherInChat(t *testing.T) {
+	redirect(t, &tools.GeocodeURL, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"results":[{"name":"Den Haag","country_code":"NL","country":"Nederland","admin1":"Zuid-Holland","latitude":52,"population":474292}]}`)
+	})
+	redirect(t, &tools.ForecastURL, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"current":{"time":"2026-12-30T15:45","temperature_2m":5,"weather_code":3},
+			"hourly":{"time":["2026-12-30T15:00","2026-12-30T16:00"],"temperature_2m":[5,5],"precipitation":[0,0],"weather_code":[3,3]},
+			"daily":{"time":["2026-12-30"],"temperature_2m_max":[6],"temperature_2m_min":[1],"sunrise":["2026-12-30T08:48"],"sunset":["2026-12-30T16:35"]}}`)
+	})
+	call := strings.NewReplacer("web_search", "get_weather", `{\"que`, `{\"place\":\"Den Haag\"}`).Replace(silentCallSSE)
+	up, seen := scriptedUpstream(t, call, answerSSE)
+	st := seedChat(t, message{Content: "q2"})
+	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
+	if !strings.Contains(out, "open-meteo.com") || !strings.Contains(out, "event: done") {
+		t.Errorf("events:\n%s", out)
+	}
+	if p := seen(); len(p) != 2 || !strings.Contains(fmt.Sprint(p[1]["messages"]), "Zuid-Holland") {
+		t.Errorf("upstream calls = %v", p)
+	}
+}
+
+func TestTransitInChat(t *testing.T) {
+	redirect(t, &tools.TransitURL, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != "/v1/geocode":
+			fmt.Fprint(w, `{"itineraries":[{"duration":3600,"startTime":"2026-12-31T16:20:00Z","endTime":"2026-12-31T17:20:00Z","legs":[
+				{"mode":"REGIONAL_RAIL","displayName":"IC30","from":{"name":"Domplein"},"to":{"name":"Utrecht Centraal"},
+				"startTime":"2026-12-31T16:20:00Z","scheduledStartTime":"2026-12-31T16:20:00Z",
+				"endTime":"2026-12-31T17:20:00Z","scheduledEndTime":"2026-12-31T17:20:00Z"}]}]}`)
+		case r.URL.Query().Get("text") == "Domplein":
+			fmt.Fprint(w, `[{"type":"ADDRESS","name":"Domplein 1","lat":52.1,"lon":5.2,"country":"NL"}]`)
+		default:
+			fmt.Fprint(w, `[{"type":"STOP","name":"Utrecht Centraal","id":"uc","lat":52.089,"lon":5.11,"country":"NL","importance":0.03}]`)
 		}
-		if got := content(toolStep{Name: name, Result: "Error: no", Failed: true}); got != "Error: no" {
-			t.Errorf("%s failed: %q", name, got)
+	})
+	call := strings.NewReplacer("web_search", "get_public_transport", `{\"que`, `{\"from\":\"Domplein\",\"to\":\"Utrecht\"}`).Replace(silentCallSSE)
+	up, seen := scriptedUpstream(t, call, answerSSE)
+	st := seedChat(t, message{Content: "q2"})
+	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
+	if !strings.Contains(out, "transitous.org") || !strings.Contains(out, "event: done") {
+		t.Errorf("events:\n%s", out)
+	}
+	if p := seen(); len(p) != 2 || !strings.Contains(fmt.Sprint(p[1]["messages"]), "IC30") {
+		t.Errorf("upstream calls = %v", p)
+	}
+}
+
+func fetchSSE(address string) string {
+	return fmt.Sprintf(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"f1","function":{"name":"fetch_url","arguments":"{\"url\":\"%s\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n", address)
+}
+
+func TestPageInChat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<title>T</title><p>"+strings.Repeat("word ", 1000)+"end")
+	}))
+	t.Cleanup(srv.Close)
+	site, own, check := srv.URL, srv.Listener.Addr().String(), tools.CheckAddr
+	tools.CheckAddr = func(addr netip.AddrPort) error {
+		if addr.String() == own {
+			return nil
+		}
+		return check(addr)
+	}
+	t.Cleanup(func() { tools.CheckAddr = check })
+	up, seen := scriptedUpstream(t, fetchSSE(site+"/page"), answerSSE, answerSSE)
+	st := seedChat(t, message{Content: "read " + site + "/page"})
+	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
+	if !strings.Contains(out, "event: done") || strings.Contains(out, `"failed":true`) {
+		t.Errorf("events:\n%s", out)
+	}
+	msgs := storedMessages(t, st)
+	step := msgs[len(msgs)-1].Steps[0]
+	if len(step.Sources) != 1 || step.Sources[0].Title != "T" || !strings.HasSuffix(step.Result, "end") {
+		t.Fatalf("step = %.300v", step)
+	}
+
+	pageSent := func(payload map[string]any) string {
+		for _, m := range payload["messages"].([]any) {
+			if m := m.(map[string]any); m["role"] == "tool" {
+				return m["content"].(string)
+			}
+		}
+		return ""
+	}
+	chatOnce(t, st, up, chatBody(""))                                             // the next turn has all of it
+	chatOnce(t, st, up, fmt.Sprintf(`{"regenerate_turn":4,%s`, regenBody(4)[1:])) // also when done again
+	chatOnce(t, st, up, chatBody(""))                                             // later ones a short version
+	p := seen()
+	for i, full := range map[int]bool{2: true, 3: true, 4: false} {
+		if got := strings.HasSuffix(pageSent(p[i]), "end"); got != full {
+			t.Errorf("request %d has the full page = %v, want %v", i, got, full)
 		}
 	}
-	if got := content(toolStep{Name: fetchToolName, Result: "page"}); got != "page" {
-		t.Errorf("fetch_url: %q", got)
+	if msgs := storedMessages(t, st); !strings.HasSuffix(msgs[5].Steps[0].Result, "end") {
+		t.Error("shortening changed the stored page")
 	}
 }

@@ -13,7 +13,7 @@ dir=${NAS_DIR:-/volume1/docker/simple-llm-interface}
 docker compose -f docker-compose.yml --env-file .env config -q
 ssh "$host" "test -d '$dir/data'" || { echo "Can't reach $host, or $dir/data doesn't exist there" >&2; exit 1; }
 
-(cd .. && go test ./...)
+(cd .. && go test ./... && cd src && go test ./...)
 ./build.sh
 
 echo "Copying to $host..."

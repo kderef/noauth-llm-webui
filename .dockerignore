@@ -1,6 +1,8 @@
 # Only what the build needs, so .env and data/ can never end up in an image.
 *
-!go.mod
-!*.go
-*_test.go
-!static
+!src/go.mod
+!src/*.go
+!src/tools/*.go
+!src/util/*.go
+src/**/*_test.go
+!src/static

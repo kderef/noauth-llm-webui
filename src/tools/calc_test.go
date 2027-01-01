@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"strings"
@@ -73,33 +73,4 @@ func FuzzCalculate(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, expr string) { calculate(expr) })
-}
-
-// The calculator is offered without web search too, and its result is stored,
-// sent to the browser, and not accepted as a web address.
-func TestCalculatorInChat(t *testing.T) {
-	call := strings.NewReplacer("web_search", calcToolName, `{\"que`, `{\"expression\":\"6*7\"}`).Replace(silentCallSSE)
-	up, seen := scriptedUpstream(t, call, answerSSE)
-	st := seedChat(t, message{Content: "q2"})
-	out := chatOnce(t, st, up, chatBody(""))
-	if !strings.Contains(out, `"result":"42"`) || !strings.Contains(out, "event: done") {
-		t.Errorf("events:\n%s", out)
-	}
-	p := seen()
-	if len(p) != 2 || len(p[0]["tools"].([]any)) != 2 || p[0]["tool_choice"] != "auto" {
-		t.Fatalf("upstream calls = %v", p)
-	}
-	if strings.Contains(roles(p[0]), "system") {
-		t.Error("search prompt sent with search off")
-	}
-	msgs := storedMessages(t, st)
-	steps := msgs[len(msgs)-1].Steps
-	if len(steps) != 1 || steps[0].Result != "42" {
-		t.Fatalf("steps = %+v", steps)
-	}
-	var pages pageReader
-	pages.noteStep(steps[0])
-	if pages.seen.Len() != 0 {
-		t.Error("a calculated number counts as a seen address")
-	}
 }

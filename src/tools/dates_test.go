@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"strings"
@@ -99,28 +99,4 @@ func FuzzWorkOutDate(f *testing.F) {
 		workOutDate(dateArgs{Date: date, Add: add}, now)
 		workOutDate(dateArgs{Date: date, Until: until}, now)
 	})
-}
-
-// Dates work with search off, and the result reaches the browser and the chat.
-func TestDatesInChat(t *testing.T) {
-	call := strings.NewReplacer("web_search", dateToolName, `{\"que`, `{\"date\":\"2027-03-14\"}`).Replace(silentCallSSE)
-	up, seen := scriptedUpstream(t, call, answerSSE)
-	st := seedChat(t, message{Content: "q2"})
-	out := chatOnce(t, st, up, chatBody(""))
-	if !strings.Contains(out, `"result":"Sunday, 14 March 2027`) || !strings.Contains(out, "event: done") {
-		t.Errorf("events:\n%s", out)
-	}
-	if p := seen(); len(p) != 2 || strings.Contains(roles(p[0]), "system") {
-		t.Errorf("upstream calls = %v", p)
-	}
-	msgs := storedMessages(t, st)
-	steps := msgs[len(msgs)-1].Steps
-	if len(steps) != 1 || steps[0].Failed {
-		t.Fatalf("steps = %+v", steps)
-	}
-	var pages pageReader
-	pages.noteStep(steps[0])
-	if pages.seen.Len() != 0 {
-		t.Error("a date result counts as a seen address")
-	}
 }

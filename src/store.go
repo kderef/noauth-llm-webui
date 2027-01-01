@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"simple-llm-interface/util"
 	"slices"
 	"sort"
 	"strings"
@@ -41,7 +42,7 @@ type store struct {
 }
 
 func newStore() *store {
-	return &store{dataDir: envOr("DATA_DIR", "./data")}
+	return &store{dataDir: util.EnvOr("DATA_DIR", "./data")}
 }
 
 // validID accepts path-safe ids (hex or UUID shape) so they can be used in file names.

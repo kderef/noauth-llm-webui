@@ -6,7 +6,8 @@ name: simple-llm-interface
 
 services:
   app:
-    build: .
+    build:
+      context: .
     image: simple-llm-interface
     pull_policy: build # exists only here, never in a registry
     restart: unless-stopped

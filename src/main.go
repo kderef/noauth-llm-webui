@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"simple-llm-interface/util"
 	"strings"
 	"time"
 )
@@ -28,8 +29,8 @@ func main() {
 		log.Fatal("API_KEY is not set; see README.md")
 	}
 
-	host := envOr("HOST", "0.0.0.0")
-	port := envOr("PORT", "6969")
+	host := util.EnvOr("HOST", "0.0.0.0")
+	port := util.EnvOr("PORT", "6969")
 
 	addr := host + ":" + port
 	log.Printf("simple-llm-interface listening on http://%s", addr)
@@ -46,7 +47,7 @@ func newMux() http.Handler {
 	mux.HandleFunc("POST /api/upload", handleUpload)
 	mux.HandleFunc("POST /api/online", newPresence().handleOnline)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
-		handleChat(w, r, st, envOr("API_BASE_URL", "http://localhost:8000/v1"), os.Getenv("API_KEY"))
+		handleChat(w, r, st, util.EnvOr("API_BASE_URL", "http://localhost:8000/v1"), os.Getenv("API_KEY"))
 	})
 	mux.HandleFunc("GET /api/conversations", st.handleList)
 	mux.HandleFunc("POST /api/conversations", st.handleCreate)
@@ -115,13 +116,6 @@ func remoteIP(r *http.Request) string {
 func handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
 }
 
 // loadDotEnv reads KEY=VALUE lines from path and sets them as environment

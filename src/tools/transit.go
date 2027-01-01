@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"simple-llm-interface/util"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,7 +38,7 @@ const (
 // Transitous needs no key, but allows only open-source, non-commercial use. Tests
 // replace these.
 var (
-	transitURL       = "https://api.transitous.org/api"
+	TransitURL       = "https://api.transitous.org/api"
 	transitRetryWait = time.Second
 )
 
@@ -167,7 +168,7 @@ type transitDeparture struct {
 }
 
 // transitHome is where journeys start when the user names no starting point.
-func transitHome() string { return strings.TrimSpace(envOr("TRANSIT_HOME", "")) }
+func transitHome() string { return strings.TrimSpace(util.EnvOr("TRANSIT_HOME", "")) }
 
 // publicTransport plans a journey, or without a destination lists departures.
 func publicTransport(ctx context.Context, args transitArgs, now time.Time) (string, []source, error) {
@@ -557,7 +558,8 @@ func departures(ctx context.Context, from spot, line, modes string, when, now ti
 		at := d.Place.Departure.In(zoneOr(d.Place.Zone, now.Location()))
 		if s := at.Format("Monday 2 January"); s != day {
 			day = s
-			sb.WriteString("\n");sb.WriteString(day)
+			sb.WriteString("\n")
+			sb.WriteString(day)
 			sb.WriteString(":\n")
 		}
 		stop := ""
@@ -617,7 +619,7 @@ func (l *noticeList) add(alerts []transitNotice, from, to time.Time) {
 			text = a.Text // the header is only its beginning
 		}
 		text = strings.Join(strings.Fields(text), " ")
-		text = truncateRunes(strings.Trim(text, ": "), maxNoticeRunes)
+		text = util.TruncateRunes(strings.Trim(text, ": "), maxNoticeRunes)
 		if applies && text != "" && len(*l) < maxNotices && !slices.Contains(*l, text) {
 			*l = append(*l, text)
 		}
@@ -710,7 +712,7 @@ func getTransitJSON(ctx context.Context, path string, q url.Values, out any) err
 }
 
 func getTransitOnce(ctx context.Context, path string, q url.Values, out any) (retry bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, transitURL+path+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, TransitURL+path+"?"+q.Encode(), nil)
 	if err != nil {
 		return false, errors.New("the public transport service address is invalid")
 	}

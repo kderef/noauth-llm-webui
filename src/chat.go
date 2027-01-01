@@ -12,6 +12,8 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"simple-llm-interface/tools"
+	"simple-llm-interface/util"
 	"slices"
 	"strings"
 	"time"
@@ -47,7 +49,7 @@ func fetchModels(ctx context.Context, baseURL, apiKey string) (int, []byte, erro
 }
 
 func handleModels(w http.ResponseWriter, r *http.Request) {
-	baseURL := envOr("API_BASE_URL", "http://localhost:8000/v1")
+	baseURL := util.EnvOr("API_BASE_URL", "http://localhost:8000/v1")
 	apiKey := os.Getenv("API_KEY")
 
 	if canWake() && dialServer(r.Context(), baseURL, wakeProbe) != nil {
@@ -101,9 +103,9 @@ type message struct {
 	// gone, so its reply can't be regenerated faithfully.
 	LostImages bool `json:"lost_images,omitempty"`
 	// Steps are the tool calls behind an assistant reply. They live inside the reply
-	// so that a turn stays one user and one assistant message; toolMessages expands
+	// so that a turn stays one user and one assistant message; tools.ToolMessages expands
 	// them for upstream.
-	Steps []toolStep `json:"steps,omitempty"`
+	Steps []tools.Step `json:"steps,omitempty"`
 	// Time is when a user message arrived or a reply was finished. Messages from
 	// before this was recorded have none.
 	Time time.Time `json:"time,omitzero"`
@@ -212,7 +214,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// The client sends only the newest user message(s); stored history is injected
 	// server-side so upstream always sees the full thread.
 	var stored []message
-	var pages pageReader
+	var pages tools.PageReader
 	var replaced []message // the reply being regenerated and all that follows it
 	isNewConv := false
 	existed := false // lets the save tell "first turn" apart from "deleted mid-stream"
@@ -244,7 +246,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	}
 	var upstreamMsgs []any
 	if req.WebSearch {
-		upstreamMsgs = append(upstreamMsgs, message{Role: "system", Content: searchPrompt(time.Now())})
+		upstreamMsgs = append(upstreamMsgs, message{Role: "system", Content: tools.SearchPrompt(time.Now())})
 	}
 	thread := append(slices.Clone(stored), req.Messages...)
 	old := oldImages(thread)
@@ -254,7 +256,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		if m.Role == "user" {
 			content = userContent(m, old, func(id string) ([]byte, error) { return st.readFile(cid, convID, id) })
 			text := contentToString(content)
-			pages.note(text)
+			pages.Note(text)
 			if titleText == "" {
 				if titleText = text; text == "" {
 					titleText = m.titleText()
@@ -262,14 +264,14 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			}
 		}
 		for _, s := range m.Steps {
-			pages.noteStep(s)
+			pages.NoteStep(s)
 		}
 		// Only the latest reply keeps its pages in full. It is the last stored message,
 		// or the one before that when regenerating.
 		if i < len(stored)-2 {
-			m.Steps = clipOldPages(m.Steps)
+			m.Steps = tools.ClipOldPages(m.Steps)
 		}
-		upstreamMsgs = append(upstreamMsgs, toolMessages(m.Steps)...)
+		upstreamMsgs = append(upstreamMsgs, tools.ToolMessages(m.Steps)...)
 		upstreamMsgs = append(upstreamMsgs, message{Role: m.Role, Content: content})
 	}
 
@@ -279,7 +281,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	}
 	flusher := w.(http.Flusher)
 	var reply, reasoning strings.Builder // accumulated over all rounds for persistence
-	var steps []toolStep
+	var steps []tools.Step
 	var speed genTimings // summed over all rounds
 	contextTokens := 0   // of the latest round, whose prompt includes the earlier ones
 	// Thinking lasts from the first thought until text or a tool call follows. The
@@ -318,17 +320,17 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 	// Each round is one model call. The model may ask for tools, whose results go
 	// into the next round.
 	for round := 1; streamErr == ""; round++ {
-		tools, choice := []any{calcTool, dateTool}, "auto"
+		offered, choice := []any{tools.CalcTool, tools.DateTool}, "auto"
 		if searching {
-			tools = append(tools, searchTool, fetchTool, weatherTool, transitTool())
+			offered = append(offered, tools.SearchTool, tools.FetchTool, tools.WeatherTool, tools.TransitTool())
 			if round == 1 {
-				tools, choice = append(tools, directTool), "required"
+				offered, choice = append(offered, tools.DirectTool), "required"
 			}
 		}
-		if round == maxToolRounds {
+		if round == tools.MaxToolRounds {
 			choice = "none"
 		}
-		payload["tools"], payload["tool_choice"] = tools, choice
+		payload["tools"], payload["tool_choice"] = offered, choice
 		payload["messages"] = upstreamMsgs
 		resp, err := postChat(r.Context(), baseURL, apiKey, payload)
 		if err != nil {
@@ -356,7 +358,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		startStream()
 
 		var roundText, roundReasoning strings.Builder
-		var calls []toolCall
+		var calls []tools.Call
 		var timings genTimings
 		calls, timings, streamErr = readChatStream(resp.Body, func(content, thought string) {
 			if thought != "" && thinkingSince.IsZero() {
@@ -391,12 +393,12 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			break
 		}
 		if searching && round == 1 {
-			if calls = withoutDirect(calls); len(calls) == 0 {
+			if calls = tools.WithoutDirect(calls); len(calls) == 0 {
 				searching = false
 				continue
 			}
 		}
-		if round >= maxToolRounds {
+		if round >= tools.MaxToolRounds {
 			if strings.TrimSpace(reply.String()) == "" {
 				streamErr = "the model did not write an answer"
 			}
@@ -404,13 +406,13 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		}
 
 		stopThinking()
-		done := runCalls(r.Context(), &pages, round, calls, func(step toolStep, finished bool) {
+		done := tools.RunCalls(r.Context(), &pages, round, calls, func(step tools.Step, finished bool) {
 			event := map[string]any{
 				"id": step.ID, "name": step.Name, "arguments": step.Arguments,
 				"done": finished, "failed": step.Failed, "sources": step.Sources,
 				"duration_ms": step.DurationMS,
 			}
-			if step.Name == calcToolName || step.Name == dateToolName {
+			if step.Name == tools.CalcToolName || step.Name == tools.DateToolName {
 				event["result"] = step.Result // short, unlike pages and search results
 			}
 			sendEvent(w, "tool", map[string]any{"tool": event})
@@ -421,7 +423,7 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 			break
 		}
 		steps = append(steps, done...)
-		msgs := toolMessages(done)
+		msgs := tools.ToolMessages(done)
 		// Within a turn the model gets its own words and thoughts back.
 		first := msgs[0].(map[string]any)
 		if roundText.Len() > 0 {
@@ -430,9 +432,9 @@ func handleChat(w http.ResponseWriter, r *http.Request, st *store, baseURL, apiK
 		if roundReasoning.Len() > 0 {
 			first["reasoning_content"] = strings.TrimSpace(roundReasoning.String())
 		}
-		if round == maxToolRounds-1 {
+		if round == tools.MaxToolRounds-1 {
 			last := msgs[len(msgs)-1].(map[string]any)
-			last["content"] = last["content"].(string) + lastRoundNote
+			last["content"] = last["content"].(string) + tools.LastRoundNote
 		}
 		upstreamMsgs = append(upstreamMsgs, msgs...)
 	}
@@ -506,7 +508,7 @@ func postChat(ctx context.Context, baseURL, apiKey string, payload map[string]an
 // readChatStream reads one upstream reply, passing text on as it arrives. It
 // returns the tool calls the model asked for, the timings if upstream gave any, and
 // why the stream failed or "".
-func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (calls []toolCall, timings genTimings, streamErr string) {
+func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (calls []tools.Call, timings genTimings, streamErr string) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	position := map[int]int{} // upstream call index -> position in calls
@@ -544,7 +546,7 @@ func readChatStream(body io.Reader, onDelta func(content, reasoning string)) (ca
 			if !known {
 				i = len(calls)
 				position[part.Index] = i
-				calls = append(calls, toolCall{})
+				calls = append(calls, tools.Call{})
 			}
 			if part.ID != "" {
 				calls[i].ID = part.ID
@@ -637,15 +639,6 @@ func isTooLarge(err error) bool {
 	return errors.As(err, &tooLarge)
 }
 
-// truncateRunes clips s to at most n runes without splitting a character.
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "..."
-}
-
 // generateTitle asks the model to summarize the first exchange into a short
 // sidebar title and rewrites the conversation's Title field. Runs in its own
 // goroutine with its own context: it must survive the chat handler returning,
@@ -655,9 +648,9 @@ func generateTitle(st *store, baseURL, apiKey, clientID, convID, model, userText
 	defer cancel()
 
 	prompt := "Summarize the following conversation as a short title (max 6 words, no quotes or punctuation at the ends). Reply with only the title.\n\n"
-	prompt += "User: " + truncateRunes(userText, 1000)
+	prompt += "User: " + util.TruncateRunes(userText, 1000)
 	if reply := strings.TrimSpace(assistantReply); reply != "" {
-		prompt += "\nAssistant: " + truncateRunes(reply, 500)
+		prompt += "\nAssistant: " + util.TruncateRunes(reply, 500)
 	}
 
 	body, err := json.Marshal(map[string]any{

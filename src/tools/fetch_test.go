@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"fmt"
@@ -16,18 +16,14 @@ func fakeSite(t *testing.T, handler http.HandlerFunc) string {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	own := netip.MustParseAddrPort(srv.Listener.Addr().String())
-	checkAddr = func(addr netip.AddrPort) error {
+	CheckAddr = func(addr netip.AddrPort) error {
 		if addr == own {
 			return nil
 		}
 		return publicWebAddr(addr)
 	}
-	t.Cleanup(func() { checkAddr = publicWebAddr })
+	t.Cleanup(func() { CheckAddr = publicWebAddr })
 	return srv.URL
-}
-
-func fetchSSE(address string) string {
-	return fmt.Sprintf(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"f1","function":{"name":"fetch_url","arguments":"{\"url\":\"%s\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n", address)
 }
 
 func TestPublicWebAddr(t *testing.T) {
@@ -53,8 +49,8 @@ func TestFetchRefusesHomeNetwork(t *testing.T) {
 
 	_, port, _ := strings.Cut(strings.TrimPrefix(private.URL, "http://"), ":")
 	for _, address := range []string{private.URL, "http://localhost:" + port, site + "/redirect"} {
-		p := &pageReader{}
-		p.note(address)
+		p := &PageReader{}
+		p.Note(address)
 		if _, _, err := p.read(t.Context(), address); err != errAddress {
 			t.Errorf("%s: err = %v", address, err)
 		}
@@ -65,8 +61,8 @@ func TestFetchRefusesHomeNetwork(t *testing.T) {
 }
 
 func TestFetchOnlySeenAddresses(t *testing.T) {
-	p := &pageReader{}
-	p.note("See www.Example.com/News/ and https://example.org/köln?a=1.")
+	p := &PageReader{}
+	p.Note("See www.Example.com/News/ and https://example.org/köln?a=1.")
 	for address, want := range map[string]bool{
 		"https://example.com/News": true, "http://www.example.com/news/#top": true,
 		"https://example.org/k%C3%B6ln?a=1": true, "https://example.org/köln?a=1": true,
@@ -81,9 +77,9 @@ func TestFetchOnlySeenAddresses(t *testing.T) {
 		}
 	}
 	// A refused address must not become a seen one through the error text.
-	call := toolCall{Name: fetchToolName, Arguments: `{"url":"https://evil.test/?q=secret"}`}
+	call := Call{Name: fetchToolName, Arguments: `{"url":"https://evil.test/?q=secret"}`}
 	for range 2 {
-		steps := runCalls(t.Context(), p, 1, []toolCall{call}, func(toolStep, bool) {})
+		steps := RunCalls(t.Context(), p, 1, []Call{call}, func(Step, bool) {})
 		if !steps[0].Failed || strings.Contains(steps[0].Result, "evil.test") {
 			t.Errorf("step = %+v", steps[0])
 		}
@@ -122,25 +118,25 @@ func TestFetchKinds(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	read := func(p *pageReader, path string) (string, error) {
-		p.note(site + path)
+	read := func(p *PageReader, path string) (string, error) {
+		p.Note(site + path)
 		result, _, err := p.read(t.Context(), site+path)
 		return result, err
 	}
 	for path, want := range map[string]string{"/latin": "Köln € 5", "/plain": "a <b> c", "/long": pageCutNote} {
-		if got, err := read(&pageReader{}, path); err != nil || !strings.HasSuffix(got, want) {
+		if got, err := read(&PageReader{}, path); err != nil || !strings.HasSuffix(got, want) {
 			t.Errorf("%s = %.200q, %v", path, got, err)
 		}
 	}
 	for path, want := range map[string]string{
 		"/greek": "encoding", "/pdf": "file", "/empty": "JavaScript", "/loop": "reached", "/missing": "404",
 	} {
-		if got, err := read(&pageReader{}, path); err == nil || !strings.Contains(err.Error(), want) {
+		if got, err := read(&PageReader{}, path); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s = %.200q, %v", path, got, err)
 		}
 	}
 	// All pages of a reply share one limit.
-	p := &pageReader{}
+	p := &PageReader{}
 	for i := range 3 {
 		if _, err := read(p, "/long"); (err == nil) != (i < 2) {
 			t.Errorf("page %d: err = %v", i+1, err)
@@ -176,43 +172,4 @@ func TestHTMLText(t *testing.T) {
 func FuzzHTMLText(f *testing.F) {
 	f.Add(`<main><nav><pre a="b">x</title><svg/><h1>&amp;</h1></main>`)
 	f.Fuzz(func(t *testing.T, doc string) { htmlText(doc) })
-}
-
-func TestPageInChat(t *testing.T) {
-	site := fakeSite(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, "<title>T</title><p>"+strings.Repeat("word ", 1000)+"end")
-	})
-	up, seen := scriptedUpstream(t, fetchSSE(site+"/page"), answerSSE, answerSSE)
-	st := seedChat(t, message{Content: "read " + site + "/page"})
-	out := chatOnce(t, st, up, chatBody(`,"web_search":true`))
-	if !strings.Contains(out, "event: done") || strings.Contains(out, `"failed":true`) {
-		t.Errorf("events:\n%s", out)
-	}
-	msgs := storedMessages(t, st)
-	step := msgs[len(msgs)-1].Steps[0]
-	if len(step.Sources) != 1 || step.Sources[0].Title != "T" || !strings.HasSuffix(step.Result, "end") {
-		t.Fatalf("step = %.300v", step)
-	}
-
-	pageSent := func(payload map[string]any) string {
-		for _, m := range payload["messages"].([]any) {
-			if m := m.(map[string]any); m["role"] == "tool" {
-				return m["content"].(string)
-			}
-		}
-		return ""
-	}
-	chatOnce(t, st, up, chatBody(""))                                             // the next turn has all of it
-	chatOnce(t, st, up, fmt.Sprintf(`{"regenerate_turn":4,%s`, regenBody(4)[1:])) // also when done again
-	chatOnce(t, st, up, chatBody(""))                                             // later ones a short version
-	p := seen()
-	for i, full := range map[int]bool{2: true, 3: true, 4: false} {
-		if got := strings.HasSuffix(pageSent(p[i]), "end"); got != full {
-			t.Errorf("request %d has the full page = %v, want %v", i, got, full)
-		}
-	}
-	if msgs := storedMessages(t, st); !strings.HasSuffix(msgs[5].Steps[0].Result, "end") {
-		t.Error("shortening changed the stored page")
-	}
 }

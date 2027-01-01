@@ -1,4 +1,4 @@
-package main
+package tools
 
 import (
 	"context"
@@ -30,9 +30,9 @@ const pageCutNote = "\n\n(The page is longer; the rest was left out.)"
 
 var errAddress = errors.New("this address is not allowed: only public web pages can be read")
 
-// checkAddr decides which addresses pages may be read from. Tests replace it to
+// CheckAddr decides which addresses pages may be read from. Tests replace it to
 // reach their own servers.
-var checkAddr = publicWebAddr
+var CheckAddr = publicWebAddr
 
 // The checks run on the address actually being connected to, after the DNS lookup
 // and for every redirect, so no host name can lead to the home network.
@@ -46,7 +46,7 @@ var pageClient = &http.Client{
 				if err != nil {
 					return errAddress
 				}
-				return checkAddr(addr)
+				return CheckAddr(addr)
 			},
 		}).DialContext,
 		ForceAttemptHTTP2:   true,
@@ -104,31 +104,31 @@ func publicWebAddr(addr netip.AddrPort) error {
 	return nil
 }
 
-// pageReader holds what fetch_url needs to know about the turn.
-type pageReader struct {
+// PageReader holds what fetch_url needs to know about the turn.
+type PageReader struct {
 	seen strings.Builder // text that addresses may come from
 	used int             // runes of page text given to the model so far
 }
 
-// note adds text from the user, a search or a page. Never add the model's own
+// Note adds text from the user, a search or a page. Never add the model's own
 // words: a page could tell it to put parts of the chat into an address, and
 // opening that would hand them to whoever runs the site.
-func (p *pageReader) note(text string) {
+func (p *PageReader) Note(text string) {
 	p.seen.WriteString(strings.ToLower(text))
 	p.seen.WriteByte('\n')
 }
 
-// noteStep adds what a tool found on the web. Other tools are left out: the model
+// NoteStep adds what a tool found on the web. Other tools are left out: the model
 // chose what they calculate, and a plain number can be an address.
-func (p *pageReader) noteStep(s toolStep) {
+func (p *PageReader) NoteStep(s Step) {
 	if !s.Failed && (s.Name == "web_search" || s.Name == fetchToolName) {
-		p.note(s.Result)
+		p.Note(s.Result)
 	}
 }
 
 // knows reports whether the address was seen. Models tidy addresses up, so scheme,
 // "www.", a final slash and the fragment don't count.
-func (p *pageReader) knows(u *url.URL) bool {
+func (p *PageReader) knows(u *url.URL) bool {
 	plain := *u
 	plain.Fragment, plain.RawFragment = "", ""
 	key := strings.TrimPrefix(strings.ToLower(plain.String()), u.Scheme+"://")
@@ -142,7 +142,7 @@ func (p *pageReader) knows(u *url.URL) bool {
 
 // read fetches a web page and formats its text for the model. Errors never repeat
 // the address: they would make it a seen one.
-func (p *pageReader) read(ctx context.Context, address string) (string, []source, error) {
+func (p *PageReader) read(ctx context.Context, address string) (string, []source, error) {
 	address = strings.TrimSpace(address)
 	if !strings.Contains(address, "://") {
 		address = "https://" + address
@@ -237,10 +237,10 @@ func fetchPage(ctx context.Context, u *url.URL) (title, text string, err error) 
 	return title, text, nil
 }
 
-// clipOldPages shortens page texts of an earlier reply. The model can read a page
+// ClipOldPages shortens page texts of an earlier reply. The model can read a page
 // again when it needs the rest.
-func clipOldPages(steps []toolStep) []toolStep {
-	out := make([]toolStep, len(steps))
+func ClipOldPages(steps []Step) []Step {
+	out := make([]Step, len(steps))
 	for i, s := range steps {
 		if r := []rune(s.Result); s.Name == fetchToolName && len(r) > oldPageRunes {
 			s.Result = string(r[:oldPageRunes]) + "\n\n(Shortened. Use fetch_url to read the page again if you need more.)"
